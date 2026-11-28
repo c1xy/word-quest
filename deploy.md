@@ -15,7 +15,7 @@
 ## 🔄 发布更新清单（每次发新版都要做）
 
 1. `sw.js`：bump 顶部 `CACHE` 版本号（`wq-cache-v15` → `v16` …），旧缓存整体作废重建
-2. `index.html`：bump `style.css` / `words.js` / `game.js` 引用的 `?v=` 参数（与 CACHE 号同步）
+2. `index.html`：bump `style.css` / `words.js` / `sentences.js` / `collocations.js` / `game.js` 引用的 `?v=` 参数（与 CACHE 号同步；新增数据文件还要同步加进 sw.js 预缓存清单）
 3. 正常发布。回访用户第一次刷新即拿到全新文件（sw.js 会对同源请求强制向服务器再验证；
    新 SW 接管时页面自动刷新一次），不会出现「HTML/JS 新、CSS 旧」的混版渲染
 

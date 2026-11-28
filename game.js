@@ -61,6 +61,14 @@ function defaultSave() {
     duel: { plays: 0, p1wins: 0, p2wins: 0 },                   // 双人热座对决战绩（红队/蓝队胜负）
     srs: {},             // 间隔重复排程（r17）：word -> { st: 档位 0-4, due: 到期时间戳, ok, wrong, t: 最近作答 }
                          // 档位 新词(0) → 1天(1) → 3天(2) → 7天(3) → 成熟(4)；旧档缺字段自动补空对象（向后兼容）
+    /* r21 多词书分桶：srs/mastery/wrongBook/confuse 是「当前词书」的活映射，
+       bookBins[bookId] 保存各词书的桶（当前词书的桶与活映射同源，切书时互换）。
+       旧档（无 bookBins）首次加载按 WORD_BOOK_OF 逐词平移拆桶（迁移矩阵「多词书档」形态） */
+    activeBook: 'cet4',
+    bookBins: {},
+    examPlan: { date: '', book: '' },   // r21 考试倒计时：目标日期 YYYY-MM-DD + 目标词书 id（空=未设置）
+    customBook: null,    // r21 自定义词书（设置页粘贴导入）：{ name, words: [[w,m],...] }，上限 2000 词
+    castle: { wins: 0 }, // r21 单词城堡成长线：守城成功次数（每次完整守城成功 +1）
     firstRun: true       // 新玩家引导条：完成首次冒险通关后置 false 永久隐藏（stageClear）
   };
 }
@@ -100,6 +108,90 @@ function intOr(v, dflt, min, max) { return Math.round(numOr(v, dflt, min, max));
 function objOr(v) { return (v && typeof v === 'object' && !(v instanceof Array)) ? v : null; }
 function arrOr(v) { return (v && v instanceof Array) ? v : null; }
 function ownKey(o, k) { return Object.prototype.hasOwnProperty.call(o, k) && k !== '__proto__'; }
+
+/* ---------- r21 词书分桶：四张学习映射的白名单清洗 ----------
+   旧档 flat 字段与 bookBins 各桶共用同一套清洗（多词书架构下同一张映射可能
+   出现在 flat 与 bin 两处），原 sanitizeSave 内联循环重构为这里的四个函数。 */
+function cleanMasteryMap(src) {
+  var out = {};
+  var m0 = objOr(src);
+  if (!m0) return out;
+  for (var k in m0) {
+    if (!ownKey(m0, k)) continue;
+    var m = objOr(m0[k]);
+    if (!m) continue;
+    out[k] = {
+      lv: intOr(m.lv, 0, 0, 5),
+      seen: intOr(m.seen, 0, 0, 1e9),
+      ok: intOr(m.ok, 0, 0, 1e9),
+      wrong: intOr(m.wrong, 0, 0, 1e9),
+      last: intOr(m.last, 0, 0, 8.64e15),
+      due: intOr(m.due, 0, 0, 8.64e15),
+      wrongStreak: intOr(m.wrongStreak, 0, 0, 999),
+      ease: numOr(m.ease, 2.0, 1.2, 2.8)
+    };
+  }
+  return out;
+}
+function cleanWrongBookMap(src) {
+  var out = {};
+  var w0 = objOr(src);
+  if (!w0) return out;
+  for (var k in w0) {
+    if (!ownKey(w0, k)) continue;
+    var wb = objOr(w0[k]);
+    if (wb) out[k] = { n: intOr(wb.n, 1, 0, 1e9), t: intOr(wb.t, 0, 0, 8.64e15) };
+  }
+  return out;
+}
+function cleanConfuseMap(src) {
+  var out = {};
+  var c0 = objOr(src);
+  if (!c0) return out;
+  for (var k in c0) {
+    if (!ownKey(c0, k)) continue;
+    var cf = objOr(c0[k]);
+    if (!cf) continue;
+    var row = {};
+    for (var ck in cf) if (ownKey(cf, ck)) row[ck] = intOr(cf[ck], 1, 0, 1e9);
+    out[k] = row;
+  }
+  return out;
+}
+function cleanSrsMap(src) {
+  var out = {};
+  var s0 = objOr(src);
+  if (!s0) return out;
+  for (var k in s0) {
+    if (!ownKey(s0, k)) continue;
+    var sr = objOr(s0[k]);
+    if (!sr) continue;
+    var row = {
+      st: intOr(sr.st, 0, 0, SRS_STAGE_MAX),
+      due: intOr(sr.due, 0, 0, SRS_DUE_CAP),
+      ok: intOr(sr.ok, 0, 0, 1e9),
+      wrong: intOr(sr.wrong, 0, 0, 1e9),
+      t: intOr(sr.t, 0, 0, 8.64e15)
+    };
+    /* r20 FSRS 简化版双参数（D 难度 1-10 / S 稳定性天数）：白名单放行，脏值夹取；
+       旧档无 d/s 字段 → 保持原五字段形态（向后兼容，SM-2 语义零变化） */
+    if (sr.d !== undefined) row.d = numOr(sr.d, 6, 1, 10);
+    if (sr.s !== undefined) row.s = numOr(sr.s, 1, 0.1, 3650);
+    out[k] = row;
+  }
+  return out;
+}
+
+/* r21 词书注册 id 白名单（words.js WORD_BOOKS；words.js 缺失时只认两个内置书） */
+var WORD_BOOK_IDS = (function () {
+  try {
+    if (typeof WORD_BOOKS !== 'undefined' && WORD_BOOKS instanceof Array) {
+      return WORD_BOOKS.filter(function (b) { return b && typeof b.id === 'string'; }).map(function (b) { return b.id; });
+    }
+  } catch (e) {}
+  return ['cet4', 'cet6', 'custom'];
+})();
+var CUSTOM_BOOK_MAX = 2000;   // r21 自定义词书词量上限（导入与清洗同源）
 
 function sanitizeSave(src) {
   var s = objOr(src);
@@ -162,23 +254,8 @@ function sanitizeSave(src) {
   }
 
   /* mastery：词条必须为对象（脏字符串条目丢弃），lv 夹取 0-5——负/巨值曾令
-     '★'.repeat 与 IV_MIN[lv] 引爆 */
-  var ma = objOr(s.mastery);
-  if (ma) for (k in ma) {
-    if (!ownKey(ma, k)) continue;
-    var m = objOr(ma[k]);
-    if (!m) continue;
-    d.mastery[k] = {
-      lv: intOr(m.lv, 0, 0, 5),
-      seen: intOr(m.seen, 0, 0, 1e9),
-      ok: intOr(m.ok, 0, 0, 1e9),
-      wrong: intOr(m.wrong, 0, 0, 1e9),
-      last: intOr(m.last, 0, 0, 8.64e15),
-      due: intOr(m.due, 0, 0, 8.64e15),
-      wrongStreak: intOr(m.wrongStreak, 0, 0, 999),
-      ease: numOr(m.ease, 2.0, 1.2, 2.8)
-    };
-  }
+     '★'.repeat 与 IV_MIN[lv] 引爆（r21 清洗逻辑重构进 cleanMasteryMap，flat 与词书桶共用） */
+  d.mastery = cleanMasteryMap(s.mastery);
 
   /* customLists：逐条校验 {id,name,words:[词,释义]对}，设总量上限防 stringify 风暴 */
   var cl = arrOr(s.customLists);
@@ -214,21 +291,8 @@ function sanitizeSave(src) {
   if (unitS) for (k in unitS) if (ownKey(unitS, k)) d.unit[k] = intOr(unitS[k], 0, 0, 9999);
   var talS = objOr(s.talents);
   if (talS) for (k in talS) if (ownKey(talS, k)) d.talents[k] = intOr(talS[k], 0, 0, 99);
-  var wbS = objOr(s.wrongBook);
-  if (wbS) for (k in wbS) {
-    if (!ownKey(wbS, k)) continue;
-    var wb = objOr(wbS[k]);
-    if (wb) d.wrongBook[k] = { n: intOr(wb.n, 1, 0, 1e9), t: intOr(wb.t, 0, 0, 8.64e15) };
-  }
-  var cfS = objOr(s.confuse);
-  if (cfS) for (k in cfS) {
-    if (!ownKey(cfS, k)) continue;
-    var cf = objOr(cfS[k]);
-    if (!cf) continue;
-    var cfRow = {};
-    for (var ck in cf) if (ownKey(cf, ck)) cfRow[ck] = intOr(cf[ck], 1, 0, 1e9);
-    d.confuse[k] = cfRow;
-  }
+  d.wrongBook = cleanWrongBookMap(s.wrongBook);
+  d.confuse = cleanConfuseMap(s.confuse);
   var dlS = objOr(s.dailyLog);
   if (dlS) for (k in dlS) {
     if (!ownKey(dlS, k)) continue;
@@ -301,25 +365,87 @@ function sanitizeSave(src) {
   };
   /* 间隔重复排程（r17 新增维度）：词条必须为对象，st 夹取 0-4（SRS_STAGE_MAX），
      due 夹取时间戳量级——脏条目丢弃而不是让排程队列在随机位置引爆。
-     旧档无 srs 字段 → 保持 defaultSave 的空对象，旧玩家首次作答自动入学（向后兼容） */
-  var srS = objOr(s.srs);
-  if (srS) for (k in srS) {
-    if (!ownKey(srS, k)) continue;
-    var sr = objOr(srS[k]);
-    if (!sr) continue;
-    var row = {
-      st: intOr(sr.st, 0, 0, SRS_STAGE_MAX),
-      due: intOr(sr.due, 0, 0, SRS_DUE_CAP),
-      ok: intOr(sr.ok, 0, 0, 1e9),
-      wrong: intOr(sr.wrong, 0, 0, 1e9),
-      t: intOr(sr.t, 0, 0, 8.64e15)
+     旧档无 srs 字段 → 保持 defaultSave 的空对象，旧玩家首次作答自动入学（向后兼容）。
+     （r21 清洗逻辑重构进 cleanSrsMap，flat 与词书桶共用） */
+  d.srs = cleanSrsMap(s.srs);
+
+  /* ---------- r21 多词书分桶存档 ---------- */
+  var abSrc = (typeof s.activeBook === 'string') ? s.activeBook : '';
+  d.activeBook = (WORD_BOOK_IDS.indexOf(abSrc) >= 0) ? abSrc : 'cet4';
+  var epS2 = objOr(s.examPlan);
+  d.examPlan = {
+    date: (epS2 && typeof epS2.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(epS2.date)) ? epS2.date : '',
+    book: (epS2 && typeof epS2.book === 'string' && WORD_BOOK_IDS.indexOf(epS2.book) >= 0) ? epS2.book : ''
+  };
+  var cbS2 = objOr(s.customBook);
+  if (cbS2 && typeof cbS2.name === 'string') {
+    var cbWords = [];
+    var cbSrc = arrOr(cbS2.words) || [];
+    for (i = 0; i < cbSrc.length && cbWords.length < CUSTOM_BOOK_MAX; i++) {
+      var cbp = arrOr(cbSrc[i]);
+      if (cbp && cbp.length >= 2 && typeof cbp[0] === 'string' && typeof cbp[1] === 'string') cbWords.push([cbp[0], cbp[1]]);
+    }
+    d.customBook = cbWords.length ? { name: cbS2.name.slice(0, 40), words: cbWords } : null;
+  } else d.customBook = null;
+  var caS2 = objOr(s.castle);
+  d.castle = { wins: caS2 ? intOr(caS2.wins, 0, 0, 1e9) : 0 };
+
+  /* bookBins：词书桶清洗（只收注册表内的词书 id，脏桶丢弃）。
+     hasBins = 源档带 bookBins 字段 → 多词书档形态；否则按旧档平移拆桶。 */
+  var hasBins = !!objOr(s.bookBins);
+  var binsSrc = objOr(s.bookBins) || {};
+  var bins = {};
+  WORD_BOOK_IDS.forEach(function (bid) {
+    var b = objOr(binsSrc[bid]);
+    bins[bid] = {
+      srs: cleanSrsMap(b && b.srs),
+      mastery: cleanMasteryMap(b && b.mastery),
+      wrongBook: cleanWrongBookMap(b && b.wrongBook),
+      confuse: cleanConfuseMap(b && b.confuse)
     };
-    /* r20 FSRS 简化版双参数（D 难度 1-10 / S 稳定性天数）：白名单放行，脏值夹取；
-       旧档无 d/s 字段 → 保持原五字段形态（向后兼容，SM-2 语义零变化） */
-    if (sr.d !== undefined) row.d = numOr(sr.d, 6, 1, 10);
-    if (sr.s !== undefined) row.s = numOr(sr.s, 1, 0.1, 3650);
-    d.srs[k] = row;
+  });
+
+  /* 迁移矩阵 ·「多词书档」形态：
+     形态 A（旧档/单书档，无 bookBins 字段）：flat srs/mastery/wrongBook/confuse
+       按 WORD_BOOK_OF（words.js 词→词书归属）逐词平移拆桶——cet4 词 → cet4 桶、
+       cet6 词 → cet6 桶、不在任何内置词书的词（自定义词库词）→ custom 桶；
+       非激活书的词从 flat 摘除（flat 只留激活书词，回写时才不会串桶）。
+     形态 B（多词书档，有 bookBins）：flat 四表仍是「当前词书」的活映射（向后兼容：
+       旧版本游戏读新档仍能拿到当前词书的进度），flat 非空时以 flat 为准回写激活桶。
+     终态：d.srs/mastery/wrongBook/confuse 与 d.bookBins[active].xxx 同源（同一组对象）。 */
+  var BOOK_FIELDS = ['srs', 'mastery', 'wrongBook', 'confuse'];
+  var bookOfWord = (typeof WORD_BOOK_OF !== 'undefined') ? WORD_BOOK_OF : {};
+  var act = (WORD_BOOK_IDS.indexOf(d.activeBook) >= 0) ? d.activeBook : 'cet4';
+  /* 激活词书可用性兜底：预留槽（kaoyan/ielts/toefl）与未导入的自定义书不可激活 */
+  var actHasWords = false;
+  try {
+    var actBook = (typeof WORD_BOOKS !== 'undefined') ? WORD_BOOKS.filter(function (b) { return b.id === act; })[0] : null;
+    if (act === 'custom') actHasWords = !!(d.customBook && d.customBook.words.length);
+    else actHasWords = !!(actBook && actBook.lists && actBook.lists.length);
+  } catch (e) { actHasWords = act === 'cet4' || act === 'cet6'; }
+  if (!actHasWords) act = 'cet4';
+  d.activeBook = act;
+  if (!hasBins) {
+    BOOK_FIELDS.forEach(function (f) {
+      var flat = d[f];
+      for (var w in flat) {
+        if (!ownKey(flat, w)) continue;
+        var bid = bookOfWord[w] || 'custom';
+        if (WORD_BOOK_IDS.indexOf(bid) < 0) bid = 'custom';
+        bins[bid][f][w] = flat[w];
+        /* 非激活书的词平移进桶并从 flat 摘除——flat 必须只剩激活书的词，
+           否则 bins[act] 回写时会把别书词一起装进激活桶（S20-A 迁移断言钉住） */
+        if (bid !== act) delete flat[w];
+      }
+    });
   }
+  BOOK_FIELDS.forEach(function (f) {
+    var flat = d[f], any = false;
+    for (var w in flat) { if (ownKey(flat, w)) { any = true; break; } }
+    if (any) bins[act][f] = flat;   /* flat 是当前词书的活映射，永远以它为准 */
+    d[f] = bins[act][f];
+  });
+  d.bookBins = bins;
   return d;
 }
 
@@ -495,6 +621,19 @@ var TTS = {
       var u = new SpeechSynthesisUtterance(word);
       u.voice = this.voice; u.lang = 'en-US';
       u.rate = save.settings.rate || 0.9;
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  },
+  /* r21 例句朗读：按钮触发的整句朗读（语速比全局稍慢，听读闭环的「听」侧）。
+     与 speak 的差异：无视自动发音开关（用户显式点按）、语速固定偏慢档。
+     不支持环境（无 speechSynthesis / 无英文语音）由 TTS.ok=false 统一隐藏按钮。 */
+  speakText: function (text) {
+    if (!this.ok || !this.voice || !text) return;
+    try {
+      window.speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance(String(text));
+      u.voice = this.voice; u.lang = 'en-US';
+      u.rate = Math.max(0.5, Math.min(0.85, (save.settings.rate || 0.9) - 0.1));
       window.speechSynthesis.speak(u);
     } catch (e) {}
   }
@@ -1363,6 +1502,45 @@ function revealRune(word) {
   el.classList.add('pop');
 }
 
+/* ---------- 单词城堡成长线（r21） ----------
+   守城成功次数累计 → 城堡 5 级视觉成长（纯 CSS 档位类 clv-1..5，主页/战斗/结算/
+   分享卡同步展示；门槛与外观说明见玩法说明页「单词城堡」段）。 */
+var CASTLE_LV_WINS = [0, 5, 15, 35, 70];   /* 各级守城成功次数门槛（累计） */
+function castleLevel() {
+  var w = (save.castle && save.castle.wins) || 0;
+  var lv = 1;
+  for (var i = CASTLE_LV_WINS.length - 1; i >= 0; i--) {
+    if (w >= CASTLE_LV_WINS[i]) { lv = i + 1; break; }
+  }
+  return lv;
+}
+function castleWinsAdd(n) {
+  save.castle = save.castle || { wins: 0 };
+  var before = castleLevel();
+  save.castle.wins = Math.min(1e9, (save.castle.wins | 0) + (n || 1));
+  var after = castleLevel();
+  if (after > before) {
+    toast('🏰 城堡升到 Lv.' + after + '！城墙愈发雄伟（见「❓ 玩法说明」单词城堡段）');
+    Confetti.burst(60);
+  }
+  persist();
+  return after;
+}
+/* 守城成功记账：每次「完整守城成功」（冒险/远征/肉鸽/词境/主题包通关，reason=done）
+   +1；无尽挑战无通关终局不计（口径写入帮助页）。 */
+function castleRecordWin(runData, reason) {
+  if (reason !== 'done') return;
+  var m = runData.mode;
+  if (m === 'adventure' || m === 'expedition') castleWinsAdd(1);
+}
+/* 战斗页城堡档位视觉：pressure-castle-wrap 挂 clv-1..5（CSS 渐进外观） */
+function applyCastleVisual() {
+  var wrap = $('pressure-castle-wrap');
+  if (!wrap) return;
+  var lv = castleLevel();
+  for (var i = 1; i <= 5; i++) wrap.classList.toggle('clv-' + i, i === lv);
+}
+
 /* ---------- 城防受击：裂纹分档 + 火光烟雾 + 火花 ---------- */
 var castleSmokeOn = false;
 function updateCastleViz() {
@@ -1978,14 +2156,18 @@ function buildPlanPool(ids, unitCtx) {
   var seenSet = {};
   due.forEach(function (x) { seenSet[x.w] = 1; });
   var fresh = [];
-  /* 单元模式：新词严格按当前单元顺序推进 */
-  var src = (unitCtx && unitCtx.words.length) ? unitCtx.words : pool;
+  /* r21 新词目标：考试倒计时生效且目标书=当前书时用考试排程量，否则用设置页目标 */
+  var newN = planNewTarget();
+  /* 单元模式：新词严格按当前单元顺序推进；
+     非单元模式（r21）：按真题词频加权排序——前期 T1 高频新词优先进入计划 */
+  var src = (unitCtx && unitCtx.words.length) ? unitCtx.words
+    : pool.slice().sort(function (a, b) { return freqWeight(b.w) - freqWeight(a.w); });
   src.forEach(function (x) {
-    if (fresh.length < (save.plan.target || 10) && !save.mastery[x.w] && !seenSet[x.w]) fresh.push(x);
+    if (fresh.length < newN && !save.mastery[x.w] && !seenSet[x.w]) fresh.push(x);
     seenSet[x.w] = seenSet[x.w] || (!save.mastery[x.w] ? 1 : seenSet[x.w]);
   });
   /* 单元新词不够时从全库补足 */
-  for (var i = 0; i < pool.length && fresh.length < (save.plan.target || 10); i++) {
+  for (var i = 0; i < pool.length && fresh.length < newN; i++) {
     var x2 = pool[i];
     if (!save.mastery[x2.w] && !seenSet[x2.w]) { fresh.push(x2); seenSet[x2.w] = 1; }
   }
@@ -1997,14 +2179,17 @@ function renderPlan() {
   ensurePlanDay();
   var card = $('plan-card');
   var dueN = Math.min(countDue(), 12);
-  var target = save.plan.target || 10;
+  var target = planNewTarget();
   var pct = save.planDay.total ? Math.min(1, save.planDay.done / save.planDay.total) : 0;
   if (save.planDay.complete) pct = 1;
   $('plan-ring').style.strokeDashoffset = (182.2 * (1 - pct)).toFixed(1);
   $('plan-ring-text').textContent = Math.round(pct * 100) + '%';
+  /* r21：考试倒计时生效时计划描述带来源标注 */
+  var examOn = examPlanActive();
   $('plan-desc').textContent = save.planDay.complete
     ? '✅ 今日计划已完成，明天再来！'
-    : '复习 ' + dueN + ' 个到期词 + 学 ' + target + ' 个新词';
+    : (examOn ? '📅 考试排程：复习 ' + dueN + ' 个到期词 + 学 ' + target + ' 个新词'
+    : '复习 ' + dueN + ' 个到期词 + 学 ' + target + ' 个新词');
   var btn = $('btn-plan');
   if (save.planDay.complete) {
     card.classList.add('done');
@@ -2016,8 +2201,122 @@ function renderPlan() {
 }
 function startPlan() {
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];
   startRun('plan', ids, 'normal');
+}
+
+/* ========================= 考试倒计时计划（r21） =========================
+   设置页选考试日期 + 目标词书 → 自动排每日新学量：
+     剩余词数 / 剩余天数 = 基准量，当日总量 = 新词 + SRS 到期量（复习优先，
+     总量超上限时新词让位）；主页徽章 D-N；完成度进记忆报告新板块。
+   dateStr 时间旅行：window.__wqDateOverride 供 e2e/unit 注入『今天』，
+   排程函数全部经由 examTodayStr() 取当日——测试不污染真实时钟。 */
+var __wqDateOverride = null;   /* 'YYYY-MM-DD' 字符串；null = 用真实时钟 */
+function examTodayStr() {
+  if (typeof window !== 'undefined' && window.__wqDateOverride && /^\d{4}-\d{2}-\d{2}$/.test(window.__wqDateOverride)) {
+    return window.__wqDateOverride;
+  }
+  return dateKey(new Date());
+}
+function examDateOk(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s || ''); }
+/* 'YYYY-MM-DD' → 本地当日 0 点（不走 UTC 解析，避免时区偏移吃掉一天） */
+function examDateParse(s) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+  if (!m) return null;
+  var d = new Date(+m[1], +m[2] - 1, +m[3]);
+  return isNaN(d.getTime()) ? null : d;
+}
+/* 剩余天数：考试日=0；未设置=-1；已过期=-2 */
+function examDaysLeft(todayStr) {
+  var ep = save.examPlan || {};
+  if (!examDateOk(ep.date)) return -1;
+  var today = examDateParse(todayStr || examTodayStr());
+  var dday = examDateParse(ep.date);
+  if (!today || !dday) return -1;
+  var diff = Math.round((dday - today) / 864e5);
+  return diff;
+}
+/* 目标词书剩余词数：总词数 − 已学（该词书桶内 seen>0） */
+function examRemainingWords(bookId) {
+  var bid = wordBookReady(bookId) ? bookId : activeBookId();
+  var total = 0, learned = 0;
+  var mMap = bookMasteryMap(bid);
+  allBookLists(bid).forEach(function (l) {
+    total += l.words.length;
+    l.words.forEach(function (p) { var m = mMap[p[0]]; if (m && m.seen > 0) learned++; });
+  });
+  return { total: total, learned: learned, remain: Math.max(0, total - learned) };
+}
+/* 考试计划是否在生效：有日期、未过期、且目标书=当前激活词书 */
+function examPlanActive() {
+  var ep = save.examPlan || {};
+  if (!examDateOk(ep.date)) return false;
+  if (examDaysLeft() <= 0) return false;
+  return (ep.book || activeBookId()) === activeBookId();
+}
+/* 每日新学量：ceil(剩余词/剩余天数)，夹取 [0, 50]；
+   考试日/已过期 → 0（考前清零）；当日总量随 SRS 到期动态调整（复习优先） */
+var EXAM_NEW_CAP = 50;      /* 单日新学上限（健康梯度） */
+var EXAM_TOTAL_CAP = 60;    /* 当日计划总量上限：到期复习优先，新词让位 */
+function examDailyNew() {
+  var ep = save.examPlan || {};
+  var days = examDaysLeft();
+  var dueN = srsCountToday();
+  if (!examDateOk(ep.date) || days <= 0) {
+    return { days: days, newN: 0, dueN: dueN, total: dueN, remain: 0, learned: 0, totalWords: 0 };
+  }
+  var r = examRemainingWords(ep.book || activeBookId());
+  var newN = r.remain > 0 ? Math.max(1, Math.min(EXAM_NEW_CAP, Math.ceil(r.remain / days))) : 0;
+  var total = newN + dueN;
+  if (total > EXAM_TOTAL_CAP) { newN = Math.max(0, EXAM_TOTAL_CAP - dueN); total = newN + dueN; }
+  return { days: days, newN: newN, dueN: dueN, total: total, remain: r.remain, learned: r.learned, totalWords: r.total };
+}
+/* 今日计划的新词目标：考试排程生效时用排程量，否则用设置页目标 */
+function planNewTarget() {
+  if (examPlanActive()) return examDailyNew().newN;
+  return save.plan.target || 10;
+}
+/* 主页 D-N 徽章：无日期/已过期隐藏（空态），考试日显示「今天考试」 */
+function renderExamBadge() {
+  var el = $('exam-badge');
+  if (!el) return;
+  var ep = save.examPlan || {};
+  var days = examDaysLeft();
+  if (!examDateOk(ep.date) || days < 0) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = days > 0 ? ('📅 考试 D-' + days) : '📅 今天考试！';
+}
+/* 记忆报告 · 考试倒计时板块 */
+function renderExamReport() {
+  var el = $('mr-exam');
+  if (!el) return;
+  var ep = save.examPlan || {};
+  if (!examDateOk(ep.date)) {
+    el.innerHTML = '<p class="hint">尚未设置考试日期——设置页「📅 考试倒计时」选日期与目标词书后，这里会给出每日新学排程与完成度。</p>';
+    return;
+  }
+  var d = examDailyNew();
+  var days = examDaysLeft();
+  var pct = d.totalWords ? Math.round(d.learned / d.totalWords * 100) : 0;
+  var chips = [];
+  chips.push('📚 目标词书 ' + wordBookName(ep.book || activeBookId()));
+  chips.push('🗓 ' + ep.date);
+  if (days > 0) chips.push('⏳ 剩余 ' + days + ' 天');
+  else if (days === 0) chips.push('🔔 今天考试！');
+  else chips.push('✅ 考试已结束');
+  chips.push('📖 剩余 ' + d.remain + ' / ' + d.totalWords + ' 词');
+  if (days > 0) {
+    chips.push('📈 每日新学 ' + d.newN + ' 词');
+    chips.push('🧠 今日到期 ' + d.dueN + ' 词');
+    chips.push('🎯 今日总量 ' + d.total);
+  }
+  chips.push('🏁 总完成度 ' + pct + '%');
+  el.innerHTML =
+    '<div class="mr-exam-chips">' + chips.map(function (c) { return '<span class="chip">' + c + '</span>'; }).join('') + '</div>' +
+    '<div class="mr-exam-bar"><i style="width:' + pct + '%"></i></div>' +
+    (days > 0 && d.totalWords
+      ? '<p class="hint">按剩余天数均摊：每天新学 ' + d.newN + ' 词即可在考前学完本词书（已学 ' + d.learned + ' 词）；到期复习自动并入当日计划。</p>'
+      : '');
 }
 
 /* ========================= 记忆配对 ========================= */
@@ -2034,7 +2333,7 @@ function openMatch() {
 }
 function startMatch() {
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   var pool = buildPool(ids);
   if (pool.length < 4) pool = buildPool(['cet4']);
   /* 优先低掌握 / 到期词 */
@@ -2486,6 +2785,135 @@ function labNextOrFinish() {
   labNext();
 }
 
+/* ========================= 搭配挑战（r21 高频短语搭配包） =========================
+   10 题一轮：高频搭配挖空（介词 / 名词）四选一。头词（词典锚定词）的作答统一
+   走 updateMastery → 掌握度 + 间隔重复照常调度；答错另记入错题本。
+   collocations.js 未加载（部署漏传/离线半更新）时入口隐藏、模式安全降级。 */
+var coll = null;
+var COLL_TOTAL = 10;
+var collPoolMemo = null;
+function collPool() {
+  if (typeof COLLOCATIONS === 'undefined' || !COLLOCATIONS || !COLLOCATIONS.length) return [];
+  if (!collPoolMemo) {
+    collPoolMemo = COLLOCATIONS.filter(function (c) {
+      return c && c.length === 6 && (c[1] === 'p' || c[1] === 'n') &&
+        typeof c[2] === 'string' && c[2].indexOf('____') >= 0 &&
+        typeof c[3] === 'string' && meaningOfAny(c[0]);
+    });
+  }
+  return collPoolMemo;
+}
+function collBuildQ(item) {
+  var opts = shuffle([item[3]].concat(String(item[4]).split('|'))).slice(0, 4);
+  return { item: item, opts: opts, answer: opts.indexOf(item[3]) };
+}
+function openColl() {
+  if (!buildEnc()) { showLoadFail(); return; }
+  if (!collPool().length) { toast('搭配词包未就绪（collocations.js 未加载）'); return; }
+  showScreen('scr-coll');
+  startColl();
+}
+function startColl() {
+  var pool = shuffle(collPool()).slice(0, COLL_TOTAL);
+  coll = { qs: pool.map(collBuildQ), idx: 0, ok: 0, coins: 0, locked: false };
+  $('coll-intro').hidden = true;
+  $('coll-play').hidden = false;
+  $('coll-done').hidden = true;
+  renderCollQ();
+}
+function renderCollQ() {
+  var q = coll.qs[coll.idx];
+  coll.locked = false;
+  $('coll-round').textContent = '🔗 第 ' + (coll.idx + 1) + '/' + COLL_TOTAL + ' 题';
+  $('coll-ok').textContent = '✅ 答对 ' + coll.ok;
+  $('coll-kind').textContent = q.item[1] === 'p' ? '🧩 介词搭配' : '🧩 名词搭配';
+  $('coll-sent').innerHTML = q.item[2].replace('____', '<b class="coll-blank">____</b>');
+  /* 提示只给头词与释义——整句中文翻译留到揭晓时展示，防名词答案提前泄露 */
+  $('coll-hint').textContent = '🔍 关键词：' + q.item[0] + '　' + meaningOfAny(q.item[0]);
+  var opts = $('coll-opts');
+  opts.innerHTML = '';
+  q.opts.forEach(function (opt, i) {
+    var b = document.createElement('button');
+    b.className = 'q-opt';
+    b.dataset.i = String(i);
+    b.innerHTML = '<i class="key-num">' + (i + 1) + '</i>' + opt;
+    opts.appendChild(b);
+  });
+  $('coll-feedback').hidden = true;
+  $('coll-feedback').innerHTML = '';
+  $('btn-coll-next').hidden = true;
+}
+function collAnswer(i) {
+  if (!coll || coll.locked || !coll.qs[coll.idx]) return;
+  coll.locked = true;
+  var q = coll.qs[coll.idx];
+  var ok = i === q.answer;
+  var full = q.item[2].replace('____', '<b class="coll-ans">' + q.item[3] + '</b>');
+  var btns = $('coll-opts').children;
+  var fb = '';
+  if (ok) {
+    coll.ok++;
+    var gain = 3;
+    save.coins += gain;
+    coll.coins += gain;
+    addXp(2);
+    btns[q.answer].classList.add('correct');
+    Sfx.correct(coll.ok);
+    Sfx.coin();
+    fb = '✅ 答对了！' + full + '<br>🪙+' + gain;
+    updateMastery(q.item[0], true, false);
+  } else {
+    btns[i].classList.add('wrong');
+    btns[q.answer].classList.add('correct');
+    Sfx.wrong();
+    /* 答错入错题本（错次累计）并可入 SRS（updateMastery → srsReview 降档即时到期） */
+    var wb = save.wrongBook[q.item[0]] || (save.wrongBook[q.item[0]] = { n: 0, t: 0 });
+    wb.n++;
+    wb.t = Date.now();
+    fb = '❌ 正确答案：<b>' + q.item[3] + '</b>　' + full + '<br>' + q.item[5] +
+      '<br><span class="hint">已按「' + q.item[0] + '」记入错题本与间隔重复</span>';
+    updateMastery(q.item[0], false, false);
+  }
+  if (typeof TTS !== 'undefined') TTS.speak(q.item[0], false);
+  $('coll-ok').textContent = '✅ 答对 ' + coll.ok;
+  $('coll-feedback').innerHTML = fb;
+  $('coll-feedback').hidden = false;
+  $('btn-coll-next').hidden = false;
+  $('btn-coll-next').textContent = coll.idx + 1 >= coll.qs.length ? '🏁 查看成绩' : '➡️ 下一题';
+  persist();
+  checkAch();
+}
+function collNextOrFinish() {
+  if (!coll) return;
+  coll.idx++;
+  if (coll.idx >= coll.qs.length) { collFinish(); return; }
+  renderCollQ();
+}
+function collFinish() {
+  var perfect = coll.ok >= coll.qs.length;
+  var bonus = 0;
+  if (perfect) {
+    bonus = 20;
+    save.coins += bonus;
+    coll.coins += bonus;
+    Confetti.burst(80);
+    Sfx.levelup();
+  }
+  $('coll-play').hidden = true;
+  $('coll-done').hidden = false;
+  $('coll-done-text').innerHTML = '本轮 ' + coll.ok + '/' + coll.qs.length + ' 题答对 · 获得 🪙' + coll.coins +
+    (perfect ? '　🏆 全对大奖 🪙' + bonus + '！' : '') +
+    '<br><span class="hint">搭配挑战的作答按头词写入掌握度与间隔重复；答错的词已进错题本，可在「📕 错题本」发起强化训练。</span>';
+  bumpTask('review_done');
+  persist();
+  checkAch();
+}
+function collExit() {
+  coll = null;
+  showScreen('scr-home');
+  refreshHome();
+}
+
 /* ========================= 学习统计图表（Canvas） ========================= */
 function drawStats() {
   var cv = $('stats-canvas');
@@ -2782,7 +3210,13 @@ function startSrsReview() {
 }
 
 /* ========================= 词池 ========================= */
-function allLists() { return WORD_LISTS.concat(save.customLists); }
+/* r21：allLists = 自定义词书（已导入时）+ 内置词表 + 我的词库（自定义小词库）。
+   listById('custom') 因此在 startSrsReview/startPlan/记忆配对等所有默认词表路径可用 */
+function allLists() {
+  var cb = customBookList();
+  var base = WORD_LISTS.concat(save.customLists);
+  return cb ? [cb].concat(base) : base;
+}
 function listById(id) {
   var found = null;
   allLists().some(function (l) { if (l.id === id) { found = l; return true; } });
@@ -2852,6 +3286,104 @@ function buildReviewPool(listIds) {
   var anySeen = all.filter(function (x) { var m = save.mastery[x.w]; return m && m.seen > 0; });
   if (anySeen.length >= 4) return anySeen;
   return all;
+}
+
+/* ========================= 词书注册表与分桶（r21 多词书架构） =========================
+   词书（wordbook）= 出题与学习进度的顶层容器：内置 cet4/cet6，预留 kaoyan/ielts/toefl
+   空槽与 custom 自定义词书槽（words.js WORD_BOOKS 注册表）。
+   存档分桶：save.srs/mastery/wrongBook/confuse 是「当前词书」的活映射（全部既有代码
+   无感复用），save.bookBins[bookId] 保存各词书的桶——切书 = 存桶 → 换桶。 */
+function wordBookById(id) {
+  var hit = null;
+  try {
+    if (typeof WORD_BOOKS !== 'undefined') {
+      WORD_BOOKS.some(function (b) { if (b && b.id === id) { hit = b; return true; } return false; });
+    }
+  } catch (e) {}
+  return hit;
+}
+/* 词书的词表 id 列表：内置书读注册表；custom 书已导入时挂 'custom' 虚拟词表 */
+function bookListIds(id) {
+  var b = wordBookById(id);
+  if (!b) return [];
+  if (id === 'custom') return (save.customBook && save.customBook.words && save.customBook.words.length) ? ['custom'] : [];
+  return (b.lists || []).slice();
+}
+/* custom 虚拟词表：把 save.customBook 包装成 WORD_LISTS 同形条目（listById/buildPool 直用） */
+function customBookList() {
+  if (!save.customBook || !save.customBook.words || !save.customBook.words.length) return null;
+  return {
+    id: 'custom',
+    name: '📖 ' + (save.customBook.name || '自定义词书'),
+    desc: '自定义词书 · 设置页导入（' + save.customBook.words.length + ' 词）',
+    words: save.customBook.words
+  };
+}
+/* 词书下的全部词表（custom 书经 customBookList 注入；词表缺失安全跳过） */
+function allBookLists(id) {
+  var out = [];
+  bookListIds(id).forEach(function (lid) {
+    if (lid === 'custom') { var cb = customBookList(); if (cb) out.push(cb); return; }
+    var l = listById(lid);
+    if (l) out.push(l);
+  });
+  return out;
+}
+function wordBookReady(id) { return allBookLists(id).length > 0; }
+function wordBookWordCount(id) {
+  var n = 0;
+  allBookLists(id).forEach(function (l) { n += l.words.length; });
+  return n;
+}
+function wordBookName(id) {
+  var b = wordBookById(id);
+  return (b && b.name) || id;
+}
+function activeBookId() {
+  return (save.activeBook && wordBookById(save.activeBook) && wordBookReady(save.activeBook)) ? save.activeBook : 'cet4';
+}
+function emptyBookBin() { return { srs: {}, mastery: {}, wrongBook: {}, confuse: {} }; }
+function bookMasteryMap(bookId) {
+  if (bookId === activeBookId()) return save.mastery || {};
+  var bin = save.bookBins[bookId];
+  return (bin && bin.mastery) ? bin.mastery : {};
+}
+/* 切换词书：当前词书的活映射存回 bookBins，再加载目标词书的桶。
+   学习进度按词书分桶互不串扰；切回时原样恢复（e2e S20-A 全链路验证）。 */
+function setActiveBook(id) {
+  if (!wordBookById(id) || !wordBookReady(id)) return false;
+  if (id === activeBookId()) return true;
+  var bin = save.bookBins[activeBookId()] || emptyBookBin();
+  save.bookBins[activeBookId()] = bin;
+  bin.srs = save.srs; bin.mastery = save.mastery; bin.wrongBook = save.wrongBook; bin.confuse = save.confuse;
+  save.activeBook = id;
+  var next = save.bookBins[id] || emptyBookBin();
+  save.bookBins[id] = next;
+  save.srs = next.srs; save.mastery = next.mastery; save.wrongBook = next.wrongBook; save.confuse = next.confuse;
+  /* 出战词库选择跨书失效：按新书可用词表重置，防 lastLists 残留旧书词表 id */
+  var scope = allBookLists(id).map(function (l) { return l.id; });
+  var last = (save.lastLists || []).filter(function (lid) { return scope.indexOf(lid) >= 0; });
+  save.lastLists = last.length ? last : scope.slice(0, 1);
+  persist();
+  return true;
+}
+/* 当前词书词条数组（图鉴/统计按词书分桶取数用）。
+   = 当前词书词表词 ∪ 当前词书桶里有学习进度的词（自定义词库词/经词境等渠道
+   学到的跨表词——进度在哪个桶就在哪本书的图鉴里可见，避免「学过的词查不到」） */
+function bookWords() {
+  var out = [], seen = {};
+  allBookLists(activeBookId()).forEach(function (l) {
+    l.words.forEach(function (p) {
+      if (!seen[p[0]]) { seen[p[0]] = 1; out.push({ w: p[0], m: p[1] }); }
+    });
+  });
+  var mMap = save.mastery || {};
+  for (var w in mMap) {
+    if (!ownKey(mMap, w) || seen[w]) continue;
+    var m = meaningOfAny(w);
+    if (m) { seen[w] = 1; out.push({ w: w, m: m }); }
+  }
+  return out;
 }
 
 /* ========================= 主题挑战包（内置词典按主题筛选，主界面可选） =========================
@@ -2988,7 +3520,7 @@ function startPackRun(pid) {
   var pool = packWords(p);
   if (pool.length < 4) { toast('该主题包词量不足，无法开战'); return; }
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   startRun('adventure', ids, save.lastDiff || 'normal', pool);
   run.unitCtx = null;   /* 主题包以包内词为唯一词池，不受单元制调度 */
   run.unitSet = null;
@@ -3054,7 +3586,7 @@ function openRogue() {
 function startRogueDraft() {
   if (!buildEnc()) { showLoadFail(); return; }
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   var pool = buildPool(ids);
   if (pool.length < 24) { pool = buildPool(['cet4']); toast('当前词库词量不足，已并入内置 CET-4 词池'); }
   if (pool.length < 24) { toast('词库加载异常，无法开启征途'); return; }
@@ -3119,7 +3651,7 @@ function startRogueRun() {
   if (!d || !d.talent || !d.curse) return;
   var talent = rogueTalent(d.talent);
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   startRun('adventure', ids, 'normal', null, { talent: d.talent, curse: d.curse });
   if (!run || !run.rogue) return;   /* startRun 失败已由 goHomeSafe 兜底 */
   var rc = ROGUE_CURSES[d.curse] || {};
@@ -3150,7 +3682,7 @@ var EXP_STAGES = [
 function expDayStamp() { return new Date().toDateString(); }
 function planExpedition(listIds) {
   var ids = (listIds || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   var rng = mulberry32(hashStr(expDayStamp() + '|expedition'));
   var words = seededShuffle(buildPool(ids), rng).slice(0, 20);
   var mods = seededShuffle(Object.keys(BOSS_MODS), rng);
@@ -3192,10 +3724,56 @@ function pickWord() {
     if (!m) score = 10 + Math.random() * 2;                 // 没学过的词最优先
     else if (m.lv >= 5) score = Math.random() * 0.8;        // 已掌握的几乎不出
     else score = (5 - m.lv) * 2 + (m.due && m.due <= now ? 1.5 : 0) + (m.wrongStreak ? 1.2 : 0) + Math.random() * 2;
+    /* r21 真题词频加权：未吃透的词按 T1→T5 分层加权（前期高频词优先出，
+       随 T1 掌握率上升逐步放开低频词）；已掌握词不叠加，保持「几乎不出」 */
+    if (!m || m.lv < 5) score += freqWeight(cand.w);
     if (score > bestScore) { bestScore = score; best = cand; }
   }
   if (!best) best = pool[Math.floor(Math.random() * pool.length)];
   return best;
+}
+
+/* ========================= 真题词频加权（r21） =========================
+   words.js 每个词条带 freq（T1=真题最高频 … T5=低频长难词，口径见 README）。
+   出题加权：前期 T1 权重高，随 T1 掌握率上升逐步放开 T4/T5——学习曲线与考试
+   词频分布同构（先吃透高频词，再向低频延伸）。
+   FREQ_HAS_DATA：words.js 未加载 freq 字段（部署半更新/旧缓存）时全部回退
+   中性权重，出题照常可用（同 buildEnc 容错纪律）。 */
+var FREQ_HAS_DATA = {};
+try {
+  if (typeof FREQ_OF !== 'undefined') {
+    for (var fwKey in FREQ_OF) if (ownKey(FREQ_OF, fwKey)) FREQ_HAS_DATA[fwKey] = 1;
+  }
+} catch (e) {}
+/* 词频档位（1..5）；无数据/脏值回退中档 3 */
+function freqOf(w) {
+  var t = (typeof FREQ_OF !== 'undefined') ? FREQ_OF[w] : 0;
+  return (t >= 1 && t <= 5) ? t : 3;
+}
+/* 学习阶段：T1 词的掌握率（lv≥3 视为吃透），0（未起步）→ 1（T1 吃透） */
+function freqStage() {
+  if (typeof FREQ_OF === 'undefined') return 0;
+  var tot = 0, ok = 0;
+  for (var w in FREQ_OF) {
+    if (!ownKey(FREQ_OF, w) || FREQ_OF[w] !== 1) continue;
+    tot++;
+    var m = save.mastery[w];
+    if (m && m.lv >= 3) ok++;
+  }
+  return tot ? ok / tot : 0;
+}
+/* 词频权重（pickWord 加分项与计划新词排序共用）：
+   base 由档位递减；前期 T1 ×1 → T1 掌握后衰减到 ×0.45，T4/T5 反向放开。
+   纯函数（unit 直测）：阶段 0 时 T1 权重最高、T5 最低；阶段 1 时差距收窄。 */
+var FREQ_BASE = [3.2, 2.3, 1.6, 1.0, 0.55];
+function freqWeight(w) {
+  var t = freqOf(w);
+  var s = Math.max(0, Math.min(1, freqStage()));
+  var f;
+  if (t === 1) f = 1 - 0.55 * s;
+  else if (t === 2) f = 1 - 0.15 * s;
+  else f = 0.75 + 0.5 * s * (t - 2) / 3;
+  return FREQ_BASE[t - 1] * f;
 }
 
 /* ========================= 出题 ========================= */
@@ -3446,6 +4024,7 @@ function startRunCore(mode, listIds, diffKey, explicitPool, rogueCfg, bannerExtr
   $('pressure-wrap').classList.remove('dmg-1', 'dmg-2', 'dmg-3');
   Array.prototype.forEach.call($('castle-fx').querySelectorAll('.castle-smoke,.castle-spark'), function (n) { n.remove(); });
   castleSmokeOn = false;
+  applyCastleVisual();   /* r21 城堡成长线：战斗页城堡按存档等级挂档位视觉 */
   $('scr-battle').classList.remove('boss-live', 'combo-heat-1', 'combo-heat-2', 'combo-heat-3');
   /* r18 新特效状态复位：边缘光晕档位 / 跨档脉冲定时器（光晕 + 徽章换挡两枚）/ BOSS 受击表情帧回正定时器 / 徽章去重缓存 */
   var glow0 = $('combo-glow');
@@ -4772,6 +5351,7 @@ function endRunCore(reason) {
   try {
     save.stats.runs++;
     bumpTask('run_any');
+    castleRecordWin(run, reason);   /* r21 城堡成长线：完整守城成功 +1（冒险/远征通关） */
     /* 主题挑战包：通关第 1 关那一刻已在 stageClear 计完成（含之后撤退）；
        此处兜底「已进第 2 关（必经通关）后的非撤退结局」，第 1 关未通关非撤退结束不计 */
     if (run.packId && run.stage >= 2 && reason !== 'quit') markPackDone();
@@ -4897,6 +5477,8 @@ function endRunCore(reason) {
     if (run.speakTotal > 0) stats.push('🎤 跟读 ' + run.speakPass + '/' + run.speakTotal);
     if (run.mode === 'drill') stats.push('🔥 强化 ' + run.kills + ' 词');
     if (run.mode === 'plan') stats.push('🎯 计划完成 ' + run.kills + ' 词');
+    /* r21 城堡等级进结算（守城成功累计成长，见玩法说明页） */
+    stats.push('🏰 城堡 Lv.' + castleLevel());
     stats.push('✏️ 答题 ' + run.answered + ' 题', '🎯 正确率 ' + acc + '%', '🔥 最高连击 ' + run.maxCombo, '🪙 获得 ' + run.coinsEarned, '📅 连续打卡 ' + save.streak.count + ' 天');
     $('result-stats').innerHTML = stats.map(function (s) { return '<span class="chip">' + s + '</span>'; }).join('');
     rollResultNumbers($('result-stats'));   /* r15：结算数字滚动（620ms easeOut，一次性） */
@@ -5113,7 +5695,7 @@ function retryWrong() {
   var wrongs = run.records.filter(function (r) { return r.wrong > 0; });
   var pool = wrongs.map(function (r) { return { w: r.w, m: r.m }; });
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   startRun('review', ids, 'normal', pool);
 }
 
@@ -5510,6 +6092,7 @@ function drawMemDueCanvas(days) {
 function openMemReport() {
   showScreen('scr-memreport');
   renderMemReport();
+  renderExamReport();   /* r21 考试倒计时计划板块（完成度与排程概览） */
 }
 
 /* ========================= 错题本 ========================= */
@@ -5553,7 +6136,7 @@ function startDrill() {
   });
   if (pool.length < 2) { toast('错题不足 2 个，先去积累一些吧'); return; }
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   startRun('drill', ids, 'normal', pool);
 }
 
@@ -5664,12 +6247,15 @@ function confuseCompareHtml(w) {
   if (!pair) return '';
   var a = pair.a, b = pair.b;
   var srcNote = pair.src + (pair.tag ? ' · ' + pair.tag : '');
+  /* r21 对比例句朗读按钮：TTS 可用时每列句尾挂 🔊（不支持环境自动隐藏） */
+  var spA = (typeof TTS !== 'undefined' && TTS.ok) ? '<button class="btn btn-tiny cc-speak" data-w="' + a + '">🔊</button>' : '';
+  var spB = (typeof TTS !== 'undefined' && TTS.ok) ? '<button class="btn btn-tiny cc-speak" data-w="' + b + '">🔊</button>' : '';
   return '<div class="cc-title">⚖️ 易混词对比 <span class="cc-src">' + srcNote + '</span></div>' +
     '<div class="cc-grid">' +
       '<div class="cc-col"><button class="cc-word" data-w="' + a + '">' + confuseDiffHtml(a, b) + '</button>' +
-        '<div class="cc-sent">' + confuseSentenceHtml(a) + '</div></div>' +
+        '<div class="cc-sent">' + confuseSentenceHtml(a) + spA + '</div></div>' +
       '<div class="cc-col"><button class="cc-word" data-w="' + b + '">' + confuseDiffHtml(b, a) + '</button>' +
-        '<div class="cc-sent">' + confuseSentenceHtml(b) + '</div></div>' +
+        '<div class="cc-sent">' + confuseSentenceHtml(b) + spB + '</div></div>' +
     '</div>';
 }
 /* 注入易混词对比卡：复习会话答错 → 记忆卡；词详情卡 → 有配对就常驻。
@@ -5683,7 +6269,14 @@ function injectConfuseCompare(w, elId, srsOnly) {
   el.hidden = !html;
   el.onclick = function (e) {
     var btn = e.target.closest('.cc-word');
-    if (btn && btn.dataset.w && btn.dataset.w !== w) TTS.speak(btn.dataset.w, true);
+    if (btn && btn.dataset.w && btn.dataset.w !== w) { TTS.speak(btn.dataset.w, true); return; }
+    /* r21 对比例句朗读：🔊 读该列的完整例句（语速稍慢）；无语料词读模板填空句 */
+    var sp = e.target.closest('.cc-speak');
+    if (sp && sp.dataset.w) {
+      var cw = sp.dataset.w;
+      var cp = sentencesOf(cw);
+      TTS.speakText(cp ? cp[0] : clozeOf(cw).replace('____', cw));
+    }
   };
   return !!html;
 }
@@ -5713,6 +6306,18 @@ function refreshHome() {
   $('home-today').textContent = save.streak.todayCount;
   $('home-level').textContent = save.level;
   $('btn-talent').textContent = '✨ 天赋' + (save.talentPts > 0 ? ' +' + save.talentPts : '');
+  /* r21 词书徽标 + 城堡等级徽章 + 考试倒计时徽章（D-N） */
+  var bookChip = $('home-book');
+  if (bookChip) bookChip.textContent = wordBookName(activeBookId());
+  var castleChip = $('home-castle');
+  if (castleChip) {
+    var wins = (save.castle && save.castle.wins) || 0;
+    var lv = castleLevel();
+    var nextAt = lv < 5 ? CASTLE_LV_WINS[lv] : null;
+    castleChip.textContent = '🏰 城堡 Lv.' + lv + (nextAt !== null ? '（守城 ' + wins + '/' + nextAt + '）' : '（守城 ' + wins + ' 次·满级）');
+    for (var ci = 1; ci <= 5; ci++) castleChip.classList.toggle('clv-' + ci, ci === lv);
+  }
+  renderExamBadge();
   /* 新玩家引导条：只在 firstRun 存档上显示；完成首次冒险通关（stageClear）后永久隐藏 */
   var guide = $('btn-guide');
   if (guide) guide.hidden = !save.firstRun;
@@ -5771,9 +6376,13 @@ function openSetup(mode) {
 function renderSetupLists() {
   var wrap = $('setup-lists');
   wrap.innerHTML = '';
-  var last = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!last.length) last = ['cet4'];
-  allLists().forEach(function (l) {
+  /* r21 出战域按当前词书收窄：主表 = 当前词书的词表，副表 = 我的词库（跨书通用） */
+  var scope = allBookLists(activeBookId()).concat(save.customLists);
+  var last = (save.lastLists || []).filter(function (id) {
+    return !!listById(id) && scope.some(function (l) { return l.id === id; });
+  });
+  if (!last.length) last = [scope[0].id];
+  scope.forEach(function (l) {
     var learned = 0, total = l.words.length;
     l.words.forEach(function (p) { var m = save.mastery[p[0]]; if (m && m.seen > 0) learned++; });
     var label = document.createElement('label');
@@ -5786,7 +6395,9 @@ function renderSetupLists() {
     info.innerHTML = '<div class="lst-name">' + l.name + '</div><div class="lst-sub">' + l.desc + ' · ' + total + ' 词 · 已学 ' + learned + '</div>';
     label.appendChild(cb);
     label.appendChild(info);
-    if (l.id.indexOf('c') === 0 && l.id.length > 5) {
+    /* 删除按钮只挂「我的词库」（id custom_ 前缀）——r21 修复：'custom' 词书 id 原本
+       也命中 c 开头且长度 > 5 的判断，会误挂词书删除按钮 */
+    if (l.id.indexOf('custom_') === 0) {
       var del = document.createElement('button');
       del.className = 'lst-del';
       del.textContent = '🗑️';
@@ -5897,6 +6508,10 @@ function renderConfuse() {
 function meaningOfAny(w) {
   if (MEANING_OF[w]) return MEANING_OF[w];
   var found = '';
+  if (save.customBook) {
+    save.customBook.words.forEach(function (p) { if (p[0] === w && !found) found = p[1]; });
+    if (found) return found;
+  }
   save.customLists.forEach(function (l) {
     l.words.forEach(function (p) { if (p[0] === w && !found) found = p[1]; });
   });
@@ -5910,14 +6525,16 @@ function startDuel(a, b) {
   });
   if (pool.length < 2) { toast('词对数据缺失，无法对决'); return; }
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   toast('⚔️ 混淆对决：' + a + ' VS ' + b + '！');
   startRun('review', ids, 'normal', pool);
 }
 
 function renderCodexStats() {
   var total = 0, learned = 0, mastered = 0, wrongWords = 0;
-  ALL_WORDS.forEach(function (it) {
+  /* r21 图鉴按词书分桶：只统计当前词书的词（切书后图鉴域随之切换） */
+  var items = bookWords();
+  items.forEach(function (it) {
     total++;
     var m = save.mastery[it.w];
     if (m && m.seen > 0) learned++;
@@ -5925,6 +6542,7 @@ function renderCodexStats() {
     if (m && m.wrongStreak > 0) wrongWords++;
   });
   $('codex-stats').innerHTML =
+    '<span class="chip">📖 当前词书 ' + wordBookName(activeBookId()) + '</span>' +
     '<span class="chip">📚 词库 ' + total + ' 词</span>' +
     '<span class="chip">🔵 已学 ' + learned + '</span>' +
     '<span class="chip">⭐ 已掌握 ' + mastered + '</span>' +
@@ -5933,7 +6551,8 @@ function renderCodexStats() {
 
 function renderCodexList() {
   var listEl = $('codex-list');
-  var items = ALL_WORDS.slice();
+  /* r21 词书分桶：词条来源=当前词书（含自定义词书）；进度读当前词书的桶 */
+  var items = bookWords();
   if (codexQuery) {
     var q = codexQuery.toLowerCase();
     items = items.filter(function (it) {
@@ -5995,6 +6614,12 @@ function openWordDetail(w) {
   renderWordProfile(w, mean);
   var m = save.mastery[w];
   var stats = [];
+  /* r21 真题词频星级：T1（真题最高频）= 满五星 … T5（低频长难词）= 一星；
+     自定义词书词无词频数据 → 不显示该 chip */
+  var freqTier = (typeof freqOf === 'function') ? freqOf(w) : 0;
+  if (freqTier >= 1 && freqTier <= 5 && FREQ_HAS_DATA[w]) {
+    stats.push('📊 真题词频 T' + freqTier + ' ' + '★'.repeat(6 - freqTier) + '☆'.repeat(freqTier - 1));
+  }
   if (m) {
     stats.push('⭐ ' + '★'.repeat(m.lv) + '☆'.repeat(5 - m.lv));
     stats.push('👀 见过 ' + m.seen + ' 次');
@@ -6036,7 +6661,8 @@ function renderWordProfile(w, mean) {
   var syl = syllablesOf(w);
   if (code) rows.push('<div class="wp-row"><span class="wp-tag">🧩 拆解</span><span class="wp-val">' + code + '</span></div>');
   else if (syl) rows.push('<div class="wp-row"><span class="wp-tag">🎵 音节（约）</span><span class="wp-val">' + syl + '</span></div>');
-  /* ② 联想行：词景 + 联想钩子；无词景给拆解/节奏回退 */
+  /* ② 联想行：词景 + 联想钩子；无词景给拆解/节奏回退。
+     r21 词景朗读：🔊 读词按钮（听读闭环），TTS 不支持时整个按钮不渲染（S6 约定） */
   var scene = sceneOf(w);
   var hook = sceneHookOf(w);
   var assoc;
@@ -6044,16 +6670,22 @@ function renderWordProfile(w, mean) {
   else if (code) assoc = '按「' + code.replace(/\([^)]*\)/g, '') + '」的零件逐块拼出画面';
   else if (syl) assoc = '按 ' + syl + ' 的节奏读三遍，让声音绑定画面';
   else assoc = '闭上眼把「' + (mean || w) + '」想象成一个画面';
-  rows.push('<div class="wp-row"><span class="wp-tag">💡 联想</span><span class="wp-val">' + assoc + '</span></div>');
-  /* ③ 例句填空：语料句优先（双例句切换），未收录词走词性模板（兜底不变） */
+  var assocSpeak = (typeof TTS !== 'undefined' && TTS.ok)
+    ? ' <button class="btn btn-tiny tts-assoc" data-w="' + w + '">🔊 读词</button>' : '';
+  rows.push('<div class="wp-row"><span class="wp-tag">💡 联想</span><span class="wp-val">' + assoc + assocSpeak + '</span></div>');
+  /* ③ 例句填空：语料句优先（双例句切换），未收录词走词性模板（兜底不变）。
+     r21 例句朗读按钮：朗读完整句子（挖空处读目标词），语速稍慢（TTS.speakText） */
   var corpus = sentencesOf(w);
   var cloze = corpus ? blankWordIn(corpus[0], w) : clozeOf(w);
+  var clozeSpeak = (typeof TTS !== 'undefined' && TTS.ok)
+    ? '<button class="btn btn-tiny" id="wo-cloze-speak">🔊 朗读</button>' : '';
   rows.push(
     '<div class="wp-row wp-cloze"><span class="wp-tag">✍️ 例句</span><span class="wp-val">' + cloze + '</span></div>' +
     '<div class="wp-cloze-tools">' +
       '<button class="btn btn-tiny" id="wo-cloze-hint" aria-expanded="false">🔍 首字母提示</button>' +
       '<button class="btn btn-tiny" id="wo-cloze-reveal">👀 揭晓</button>' +
       (corpus ? '<button class="btn btn-tiny" id="wo-cloze-next">🔁 换一句 <span class="cloze-idx">1/' + corpus.length + '</span></button>' : '') +
+      clozeSpeak +
       '<span class="cloze-hint" id="wo-cloze-hinttext" hidden></span>' +
     '</div>');
   /* ④ 同根词族图谱行（r20）：词根 → 同根词放射列表，点击互跳画像；无词根词隐藏 */
@@ -6124,6 +6756,19 @@ function renderWordProfile(w, mean) {
       if (chip && chip.dataset.w && chip.dataset.w !== w) openWordDetail(chip.dataset.w);
     });
   }
+  /* r21 例句/词景朗读（S6 约定：TTS 不支持的环境按钮不渲染，流程零阻塞） */
+  var speakBtn = $('wo-cloze-speak');
+  if (speakBtn) {
+    speakBtn.onclick = function () {
+      /* 读当前句的完整形态：语料句直接读；模板句把挖空填回目标词再读 */
+      var s = corpus ? corpus[sentIdx] : clozeOf(w).replace('____', w);
+      TTS.speakText(s);
+    };
+  }
+  box.onclick = function (e) {
+    var b = e.target.closest ? e.target.closest('.tts-assoc') : null;
+    if (b && b.dataset.w) TTS.speak(b.dataset.w, true);
+  };
 }
 
 /* ========================= 例句语料（sentences.js，r20 新增） =========================
@@ -6218,6 +6863,52 @@ function saveCustomList() {
 }
 
 /* ========================= 设置 ========================= */
+/* r21 词书切换下拉：注册表全量渲染——可换的词书（含词）enabled + 词数注记，
+   预留槽（kaoyan/ielts/toefl）与未导入的 custom 书 disabled「敬请期待」 */
+function renderBookSelect() {
+  var sel = $('set-book');
+  if (!sel) return;
+  var html = '';
+  var registered = [];
+  try { if (typeof WORD_BOOKS !== 'undefined') registered = WORD_BOOKS; } catch (e) {}
+  registered.forEach(function (b) {
+    if (!b || !b.id) return;
+    var ready = wordBookReady(b.id);
+    var label = b.name + (ready ? ('（' + wordBookWordCount(b.id) + ' 词）') : '（敬请期待）');
+    html += '<option value="' + b.id + '"' + (ready ? '' : ' disabled') + '>' + label + '</option>';
+  });
+  sel.innerHTML = html;
+  sel.value = activeBookId();
+  var hint = $('book-hint');
+  if (hint) hint.textContent = '当前词书：' + wordBookName(activeBookId()) + ' —— SRS/错题本/图鉴/成就进度按词书分桶保存，切换互不影响';
+}
+/* r21 考试目标词书下拉（只列可用的词书） */
+function renderExamBookSelect() {
+  var sel = $('set-exam-book');
+  if (!sel) return;
+  var html = '';
+  var registered = [];
+  try { if (typeof WORD_BOOKS !== 'undefined') registered = WORD_BOOKS; } catch (e) {}
+  registered.forEach(function (b) {
+    if (!b || !b.id || !wordBookReady(b.id)) return;
+    html += '<option value="' + b.id + '">' + b.name + '</option>';
+  });
+  sel.innerHTML = html;
+  var ep = save.examPlan || {};
+  sel.value = (ep.book && wordBookReady(ep.book)) ? ep.book : activeBookId();
+  updateExamHint();
+}
+function updateExamHint() {
+  var hint = $('exam-hint');
+  if (!hint) return;
+  var ep = save.examPlan || {};
+  if (!examDateOk(ep.date)) { hint.textContent = '未设置考试日期（空态）：主页不显示倒计时徽章，计划按「每日新词目标」排程。'; return; }
+  var d = examDailyNew();
+  var days = examDaysLeft();
+  hint.textContent = days > 0
+    ? ('距考试 ' + days + ' 天 · 剩余 ' + d.remain + ' 词 · 自动排程每天新学 ' + d.newN + ' 词（今日到期 ' + d.dueN + ' 词并入当日总量 ' + d.total + '）')
+    : (days === 0 ? '今天就是考试日——考前排程已清零，轻装上阵！' : '考试日期已过，重设日期后恢复排程。');
+}
 function openSettings() {
   showScreen('scr-settings');
   $('set-sound').checked = save.settings.sound;
@@ -6234,6 +6925,10 @@ function openSettings() {
   $('qt-listen').checked = save.settings.qtypes.listen;
   $('tts-note').textContent = TTS.ok ? '' : '（当前浏览器暂无英文语音，听音题不可用）';
   $('qt-listen').disabled = !TTS.ok;
+  renderBookSelect();
+  renderExamBookSelect();
+  $('set-exam-date').value = (save.examPlan && save.examPlan.date) || '';
+  renderCustomBook();
 }
 
 function bindSettings() {
@@ -6268,6 +6963,45 @@ function bindSettings() {
     $('plan-target-val').textContent = String(save.plan.target);
     persist(); renderPlan();
   };
+  /* ---------- r21 词书切换 ---------- */
+  $('set-book').onchange = function () {
+    var next = this.value;
+    if (!setActiveBook(next)) { renderBookSelect(); return; }
+    toast('📖 已切换到「' + wordBookName(next) + '」——出题域与学习进度已按词书切换');
+    renderBookSelect();
+    refreshHome();
+  };
+  /* ---------- r21 考试倒计时 ---------- */
+  $('set-exam-date').onchange = function () {
+    var v = this.value || '';
+    save.examPlan = save.examPlan || { date: '', book: '' };
+    save.examPlan.date = examDateOk(v) ? v : '';
+    if (!save.examPlan.book) save.examPlan.book = activeBookId();
+    persist();
+    updateExamHint();
+    refreshHome();
+  };
+  $('set-exam-book').onchange = function () {
+    save.examPlan = save.examPlan || { date: '', book: '' };
+    save.examPlan.book = this.value;
+    persist();
+    updateExamHint();
+    refreshHome();
+  };
+  /* ---------- r21 自定义词书导入 ---------- */
+  $('btn-cb-import').onclick = cbImportFlow;
+  $('btn-cb-confirm').onclick = cbImportConfirm;
+  $('btn-cb-cancel').onclick = cbImportCancel;
+  $('btn-cb-clear').onclick = function () {
+    if (!save.customBook) return;
+    if (!confirm('清除自定义词书「' + save.customBook.name + '」？（词书内词的学习进度保留在 custom 桶，重新导入同名词条可续用）')) return;
+    save.customBook = null;
+    collPoolMemo = null;
+    persist();
+    renderCustomBook();
+    renderBookSelect();
+    toast('自定义词书已清除');
+  };
   $('btn-reset').onclick = function () {
     if (!confirm('确定清空全部进度（掌握度、金币、记录）？此操作不可恢复！')) return;
     persistCancel();   /* 撤销挂起的防抖写入，否则 pagehide 落盘会把旧档写回去 */
@@ -6297,6 +7031,83 @@ function bindSettings() {
       location.reload();
     } catch (e) { toast('导入失败：存档格式不正确'); }
   };
+}
+
+/* ========================= 自定义词书导入（r21） =========================
+   设置页粘贴导入（每行『word,释义』或制表符分隔）→ 校验 + 去重 + 上限 2000 词 +
+   导入预览确认 → save.customBook 进全链路（出战/复习默认域、SRS 分桶 custom 桶、
+   图鉴、词境工坊词源）。解析是纯函数（unit 直测）；导入不改既有 builtin 桶。 */
+function parseCustomBookText(text) {
+  var words = [], seen = {}, badLines = [], dupN = 0, capCut = 0;
+  String(text || '').split(/\r?\n/).forEach(function (line) {
+    var t = line.trim();
+    if (!t) return;
+    /* 每行『word,释义』或制表符/分号/全角逗号分隔；释义可含逗号（首个分隔符切分）。
+       词形允许字母开头 + 字母/数字（mp3/wifi6 这类词），撇号与连字符合法 */
+    var mt = /^([A-Za-z][A-Za-z0-9'\-]{0,47})[\t,，;；:：]\s*(.{1,120})$/.exec(t);
+    if (!mt) { badLines.push(t.slice(0, 24)); return; }
+    var w = mt[1].toLowerCase();
+    if (seen[w]) { dupN++; return; }
+    if (words.length >= CUSTOM_BOOK_MAX) { capCut++; return; }
+    seen[w] = 1;
+    words.push([w, mt[2].trim()]);
+  });
+  return { words: words, dupN: dupN, badLines: badLines, capCut: capCut };
+}
+var cbPreview = null;   /* 待确认的导入预览 { name, words, dupN, badLines, capCut } */
+function cbImportFlow() {
+  var name = ($('cb-name').value || '').trim() || '我的词书';
+  var parsed = parseCustomBookText($('cb-text').value);
+  var box = $('cb-preview'), sum = $('cb-preview-sum'), listEl = $('cb-preview-list');
+  if (parsed.words.length < 4) {
+    cbPreview = null;
+    box.hidden = true;
+    $('cb-hint').textContent = parsed.words.length
+      ? '有效词条不足 4 个（解析出 ' + parsed.words.length + ' 个，坏行 ' + parsed.badLines.length + '：' + parsed.badLines.slice(0, 3).join(' / ') + '）——格式：word,释义（逗号或制表符分隔）'
+      : '没有解析到有效词条——每行一个：word,释义（逗号或制表符分隔），如 abandon,v. 放弃';
+    return;
+  }
+  cbPreview = { name: name.slice(0, 40), words: parsed.words, dupN: parsed.dupN, badLines: parsed.badLines, capCut: parsed.capCut };
+  box.hidden = false;
+  sum.innerHTML = '📥 预览：<b>' + parsed.words.length + '</b> 词（去重 ' + parsed.dupN + ' · 坏行 ' + parsed.badLines.length +
+    (parsed.capCut ? ' · 超上限截断 ' + parsed.capCut : '') + '）· 词书名「' + name + '」' +
+    (parsed.badLines.length ? '<br><span class="hint">无法解析的行已忽略（前 3 行）：' + parsed.badLines.slice(0, 3).join(' / ') + '</span>' : '');
+  listEl.innerHTML = parsed.words.slice(0, 8).map(function (p) {
+    return '<div class="cb-row"><b>' + p[0] + '</b><span>' + p[1] + '</span></div>';
+  }).join('') + (parsed.words.length > 8 ? '<p class="hint">… 以及其余 ' + (parsed.words.length - 8) + ' 词</p>' : '');
+  $('btn-cb-confirm').focus();
+}
+function cbImportConfirm() {
+  if (!cbPreview) return;
+  save.customBook = { name: cbPreview.name, words: cbPreview.words };
+  collPoolMemo = null;   /* 搭配池按新词典重算（头词锚定过滤） */
+  cbPreview = null;
+  persist();
+  $('cb-preview').hidden = true;
+  $('cb-text').value = '';
+  $('cb-name').value = '';
+  $('cb-hint').textContent = '';
+  renderCustomBook();
+  renderBookSelect();
+  renderExamBookSelect();
+  toast('📖 自定义词书「' + save.customBook.name + '」已导入（' + save.customBook.words.length + ' 词）——设置页顶部可切换到它出战');
+  refreshHome();
+}
+function cbImportCancel() {
+  cbPreview = null;
+  $('cb-preview').hidden = true;
+}
+function renderCustomBook() {
+  var info = $('cb-info'), clearBtn = $('btn-cb-clear');
+  if (!info) return;
+  if (save.customBook) {
+    info.innerHTML = '<span class="chip">📖 ' + save.customBook.name + '</span><span class="chip">📚 ' +
+      save.customBook.words.length + ' 词</span><span class="chip">🧠 学习进度在 custom 桶</span>';
+    clearBtn.hidden = false;
+  } else {
+    info.innerHTML = '<span class="hint">尚未导入自定义词书（导入后进出战域、SRS 分桶、图鉴与词境工坊词源）</span>';
+    clearBtn.hidden = true;
+  }
 }
 
 /* ========================= 存档导出 / 导入 ========================= */
@@ -6518,7 +7329,7 @@ function startNightmare(pd) {
     (confuseMap[p[1].w] = confuseMap[p[1].w] || []).push(p[0].w);
   });
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   startRun('adventure', ids, 'normal', pool);
   run.poison = { data: pd, words: pool.map(function (x) { return x.w; }), lvMap: lvMap, confuseMap: confuseMap };
   run.poisonAffix = pd.boss;
@@ -6729,7 +7540,7 @@ function stopDuelTimer() {
 }
 function duelPool() {
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   var pool = buildPool(ids).filter(function (x) { return x.m; });
   if (pool.length < DUEL_ROUNDS * 2) pool = buildPool(['cet4']).filter(function (x) { return x.m; });
   return pool;
@@ -6993,6 +7804,15 @@ function onKey(e) {
     }
     return;
   }
+  /* 搭配挑战（r21）：1-4 选项作答，与实验室同款键位 */
+  if ($('scr-coll') && $('scr-coll').classList.contains('active') && coll && !coll.locked) {
+    var cn = parseInt(e.key, 10);
+    if (cn >= 1 && cn <= 4) {
+      var cbtn = $('coll-opts').children[cn - 1];
+      if (cbtn) { e.preventDefault(); collAnswer(cn - 1); }
+    }
+    return;
+  }
   if (!run || run.ended) return;
   if (!$('memcard').hidden || !$('banner').hidden) {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -7089,6 +7909,16 @@ function bindEvents() {
   $('lab-opts').addEventListener('click', function (e) {
     var b = e.target.closest('.q-opt');
     if (b) labAnswer(parseInt(b.dataset.i || b.getAttribute('data-i'), 10));
+  });
+  // 搭配挑战（r21 高频短语搭配包）
+  $('btn-coll').onclick = openColl;
+  $('btn-coll-start').onclick = startColl;
+  $('btn-coll-again').onclick = startColl;
+  $('btn-coll-back').onclick = collExit;
+  $('btn-coll-next').onclick = collNextOrFinish;
+  $('coll-opts').addEventListener('click', function (e) {
+    var b = e.target.closest('.q-opt');
+    if (b) collAnswer(parseInt(b.dataset.i || b.getAttribute('data-i'), 10));
   });
   $('daily-tasks').addEventListener('click', function (e) {
     var b = e.target.closest('.btn-claim');
@@ -8537,6 +9367,11 @@ function realmSrcOptions() {
     REALM_SRC_PACKS = PACKS.map(function (p) { return { id: 'pack:' + p.id, label: p.icon + ' ' + p.name }; });
     REALM_SRC_PACKS.push({ id: 'wrong', label: '📕 错题本（' + Object.keys(save.wrongBook || {}).length + ' 词）' });
   }
+  /* r21 自定义词书进词境词源（导入/清除后实时增减选项） */
+  var cb = customBookList();
+  var cbOpt = REALM_SRC_PACKS.filter(function (o) { return o.id === 'book:custom'; })[0];
+  if (cb && !cbOpt) REALM_SRC_PACKS.push({ id: 'book:custom', label: '📖 自定义词书 · ' + save.customBook.name });
+  else if (!cb && cbOpt) REALM_SRC_PACKS = REALM_SRC_PACKS.filter(function (o) { return o.id !== 'book:custom'; });
   return REALM_SRC_PACKS;
 }
 /* 自定义词表解析：每行一词（词与释义用空格/冒号/制表符分隔均可），必须命中内置词典 */
@@ -8558,6 +9393,14 @@ function realmSampleSources(ids, need) {
     if (id === 'wrong') {
       Object.keys(save.wrongBook || {}).forEach(function (w) {
         if (!seen[w] && ENC_INDEX[w] !== undefined) { seen[w] = 1; pool.push(w); }
+      });
+      return;
+    }
+    /* r21 自定义词书词源（book:custom） */
+    if (id === 'book:custom') {
+      var cb = customBookList();
+      if (cb) cb.words.forEach(function (p) {
+        if (!seen[p[0]] && ENC_INDEX[p[0]] !== undefined) { seen[p[0]] = 1; pool.push(p[0]); }
       });
       return;
     }
@@ -8626,6 +9469,9 @@ function renderRealmSrc() {
     if (o.id === 'wrong') {
       var n = Object.keys(save.wrongBook || {}).length;
       cnt = n + ' 词';
+    } else if (o.id === 'book:custom') {
+      var cb = customBookList();
+      cnt = cb ? (cb.words.length + ' 词') : '';
     } else {
       var p = packById(o.id.slice(5));
       cnt = p ? (packWords(p).length + ' 词') : '';
@@ -8772,7 +9618,7 @@ function startRealmBattle(realm) {
   });
   if (pool.length < 4) { toast('词境词量不足，无法开战'); return; }
   var ids = (save.lastLists || []).filter(function (id) { return !!listById(id); });
-  if (!ids.length) ids = ['cet4'];
+  if (!ids.length) ids = [activeBookId()];   // r21 词书分桶：默认词表跟当前词书走
   startRun('adventure', ids, 'normal', pool);   /* 显式词池（同投毒通道），SRS 照常写回 */
   run.realm = r;
   run.stageSize = pool.length;   /* 单一词境一战定胜负 */
@@ -8942,6 +9788,7 @@ var ShareCard = {
         ['击杀敌军', (runData.kills || 0) + ' / 19'],
         ['最高连击', '×' + (runData.maxCombo || 0)],
         ['三枚章', medals.join(' ')],
+        ['城堡', '🏰 Lv.' + (typeof castleLevel === 'function' ? castleLevel() : 1)],
         ['日期', this.dateStr(Date.now())]
       ],
       qrText: this.homeUrl(),
@@ -8960,6 +9807,7 @@ var ShareCard = {
         ['天赋', rgt ? (rgt.icon + ' ' + rgt.name) : '—'],
         ['诅咒', curse ? (curse.icon + ' ' + curse.name) : '—'],
         ['击杀', String(runData.kills || 0)],
+        ['城堡', '🏰 Lv.' + (typeof castleLevel === 'function' ? castleLevel() : 1)],
         ['日期', this.dateStr(Date.now())]
       ],
       qrText: this.homeUrl(),
@@ -8979,6 +9827,7 @@ var ShareCard = {
         ['毒词', '×' + total],
         ['攻克', cleared + '/' + total],
         ['战果', runData.ended === 'done' ? '通关成功！' : '未能通关'],
+        ['城堡', '🏰 Lv.' + (typeof castleLevel === 'function' ? castleLevel() : 1)],
         ['日期', this.dateStr(Date.now())]
       ],
       qrText: code || this.homeUrl(),
