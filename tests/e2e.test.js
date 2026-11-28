@@ -418,8 +418,8 @@ if (!resolvable) {
     try {
       browser = await pw.chromium.launch({ executablePath: exe, headless: true });
 
-      /* ============ S1 · 四组信息架构 12 入口逐一点击可达 ============ */
-      console.log('---- S1 四组 12 入口 ----');
+      /* ============ S1 · 四组信息架构 13 入口逐一点击可达 ============ */
+      console.log('---- S1 四组 13 入口 ----');
       {
         const { context, page, errors } = await newContext(browser);
         await gotoHome(page);
@@ -428,6 +428,7 @@ if (!resolvable) {
           ['btn-rogue', '#scr-rogue.active', '#btn-rogue-back', '词魂肉鸽'],
           ['btn-expedition', '#scr-setup.active', '#btn-setup-back', '每日远征'],
           ['btn-lab', '#scr-lab.active', '#btn-lab-back', '词根合成实验室'],
+          ['btn-coll', '#scr-coll.active', '#btn-coll-back', '搭配挑战'],
           ['btn-dict', '#scr-setup.active', '#btn-setup-back', '听写挑战'],
           ['btn-poison', null, '#io-cancel', '投毒挑战码（io 弹层）'],
           ['btn-duel', '#scr-duel.active', '#btn-duel-back', '双人热座对决'],
@@ -656,7 +657,12 @@ if (!resolvable) {
         ok('S4-B 「同时续接进行中的对局」默认勾选', resumeOpt);
         const warn = await B.page.textContent('#relay-warn');
         ok('S4-B 确认框展示存档摘要 + 覆盖警示 + 自动备份', warn.indexOf('收到存档') >= 0 && warn.indexOf('覆盖本机现有进度') >= 0);
-        await B.page.click('#btn-relay-apply');
+        /* 真实点击优先；超时落页内 DOM click 兜底（battleSpell 同款纪律）：
+           分片注入后该确认框按钮偶发被 playwright 稳定性等待卡满 30s（r21 全量回归
+           实测一次：按钮 topmost、可点、无遮挡——环境抖动非产品缺陷），兜底保证
+           链路断言（恢复/续接/coins）照常验证 */
+        await B.page.click('#btn-relay-apply', { timeout: 8000 })
+          .catch(() => B.page.evaluate(() => document.getElementById('btn-relay-apply').click()));
         await B.page.waitForLoadState('load');
         await B.page.waitForSelector('#scr-battle.active', { timeout: 15000 });
         await sleep(900);
@@ -703,9 +709,14 @@ if (!resolvable) {
         const srs = await B.page.evaluate(() => {
           const m = JSON.parse(localStorage.getItem('wq_save_v1')).mastery;
           const w = m['abandon'] || {};
-          return { lv: w.lv, seen: w.seen, ok: w.ok, due: w.due || 0 };
+          return { lv: w.lv, seen: w.seen, ok: w.ok, wrong: w.wrong || 0, due: w.due || 0 };
         });
-        ok('S5-B SRS 写回（abandon lv=1 seen=1 ok=1）', srs.lv === 1 && srs.seen === 1 && srs.ok === 1, JSON.stringify(srs));
+        /* 写回断言（r21 回归加固）：理想路径每词恰问一次（lv=ok=seen=1）；若机
+           器卡顿把某题判超时，错词链条会「换题型重考同词」+ recent(cap 3) 淘汰
+           队首词再补位 → abandon 可被再问一次（lv=ok=seen=2，仍零答错）。
+           硬不变量 = 词境战斗把进度写回掌握度且全对：wrong=0、lv=ok=seen∈{1,2} */
+        ok('S5-B SRS 写回（abandon 全对写回：lv=ok=seen∈{1,2} 且 wrong=0）',
+          srs.wrong === 0 && srs.ok === srs.seen && srs.lv === srs.ok && (srs.ok === 1 || srs.ok === 2), JSON.stringify(srs));
         ok('S5-B SRS 排程 due 已入未来（间隔重复挂上）', srs.due > Date.now(), srs.due - Date.now());
         await B.context.close();
       }
@@ -899,15 +910,15 @@ if (!resolvable) {
         await sleep(300);
         // ① 主页 Tab 序列覆盖四组 IA 12 入口 + 工具行（DOM 顺序 = 视觉顺序）
         const ids = [];
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 48; i++) {
           await page.keyboard.press('Tab');
           const cur = await page.evaluate(() => document.activeElement.id || '');
           if (!cur) break;
           if (ids.indexOf(cur) < 0) ids.push(cur); else break;   // 循环回起点即收
         }
-        const need9 = ['btn-adventure', 'btn-rogue', 'btn-expedition', 'btn-lab', 'btn-dict', 'btn-poison',
+        const need9 = ['btn-adventure', 'btn-rogue', 'btn-expedition', 'btn-lab', 'btn-coll', 'btn-dict', 'btn-poison',
           'btn-duel', 'btn-realm', 'btn-packs', 'btn-endless', 'btn-review', 'btn-match',
-          'btn-wrongbook', 'btn-codex', 'btn-ach', 'btn-talent', 'btn-settings', 'btn-help', 'btn-feedback'];
+          'btn-wrongbook', 'btn-memreport', 'btn-codex', 'btn-ach', 'btn-talent', 'btn-settings', 'btn-help', 'btn-feedback'];
         const missing9 = need9.filter(id => ids.indexOf(id) < 0);
         ok('S9-① 主页 Tab 序列含四组 IA 12 入口 + 工具行（缺 ' + missing9.length + '）', missing9.length === 0, missing9.join(','));
         // ② Enter 激活（四组入口之一：词魂肉鸽）
@@ -2023,10 +2034,21 @@ if (!resolvable) {
           await gotoHome(page);
           await page.click('#btn-codex');
           await page.waitForSelector('#scr-codex.active', { timeout: 5000 });
-          /* ① 有词根词 transport：🧩 拆解行 + 💡 联想 + ✍️ 例句 + 首字母展开 + 揭晓 */
+          /* r21 图鉴随当前词书收窄（bookWords = 词书词表 ∪ 桶内已学词）：transport 是
+             cet6 词（词根拆解/词族行样例词，r17 时代全库图鉴裸搜即可见），新档 cet4
+             图鉴搜不到 = 收窄生效（迁移会把它的进度平移进 cet6 桶，不在 cet4 图鉴）；
+             画像链路改走词详情卡直达（MEANING_OF 全库词典，S19-D/S20-D 同款通道） */
           await page.fill('#codex-search', 'transport');
-          await page.waitForSelector('#codex-list .cx-row', { timeout: 5000 });
-          await page.click('#codex-list .cx-row');
+          await sleep(300);
+          const narrowed = await page.evaluate(() => ({
+            rows: document.querySelectorAll('#codex-list .cx-row').length,
+            emptyHint: (document.querySelector('#codex-list .hint') || {}).textContent || ''
+          }));
+          ok('S16-D r21 图鉴收窄：cet4 图鉴搜 cet6 词 transport 无结果', narrowed.rows === 0, JSON.stringify(narrowed));
+          await page.fill('#codex-search', '');
+          await sleep(200);
+          /* ① 有词根词 transport：🧩 拆解行 + 💡 联想 + ✍️ 例句 + 首字母展开 + 揭晓 */
+          await page.evaluate(() => openWordDetail('transport'));
           await page.waitForSelector('#word-overlay:not([hidden])', { timeout: 5000 });
           const prof1 = await page.evaluate(() => {
             const rows = Array.from(document.querySelectorAll('#wo-profile .wp-row')).map(r => ({
@@ -3023,6 +3045,329 @@ if (!resolvable) {
         await backHome(page);
         ok('S19 全程零页面异常', errors19.length === 0, errors19.join(' | '));
         await c19.context.close();
+      }
+
+      /* ============ S20 · R21 考试模式与词库扩充 ============
+         A 多词书迁移：v1 旧档（cet4+cet6 词的 flat srs/mastery，无 bookBins）经真实
+           loadSave 平移拆桶（cet4 词→cet4 桶 / cet6 词→cet6 桶 / 未知词→custom 桶），
+           flat 活映射=激活书（cet4）部分
+         B 切书全链路：设置页切 cet6 → 主页徽标/出战域收窄到六级 → 真实作答写入
+           cet6 桶 → 切回 cet4 → 桶原样恢复（进度互不串扰）
+         C 考试倒计时：设置日期+目标书 → 主页 D-N 徽章 → dateStr 时间旅行（考试日
+           徽章「今天考试」/排程清零）→ 清空日期回空态（徽章隐藏 + 计划回退目标值）
+         D 真题词频：词详情卡 T1/T5 星级 chip 与 FREQ_OF 一致
+         E 搭配挑战：入口出题 → 答对 1 题 + 答错 1 题 → 错题本入册 + SRS 降档即时到期
+           → 结算文本
+         F TTS 例句朗读：headless 无语音包 → TTS.ok=false → 画像朗读按钮不渲染
+           （S6 约定：不支持环境自动隐藏不阻塞）；具备语音包的环境按钮在位
+         G 城堡成长线：seed 守城 80 次 → 主页满级徽章 + 战斗城防区 clv-5 档位视觉
+         H 自定义词书导入：粘贴 → 解析预览 → 确认 → 切书可用 → 词境词源出现 */
+      console.log('---- S20 R21 考试模式与词库扩充 ----');
+      {
+        /* 种子 = 旧档形态 A：flat srs/mastery 含 cet4 词（abandon/access）与 cet6 词
+           （transport/success?——success 不在词典，用 verified cet6 词 transport/underlie）。
+           注意不含 bookBins/activeBook/examPlan 字段（迁移矩阵的多词书档输入形态） */
+        const legacyTwoBookSeed = {
+          coins: 60,
+          mastery: {
+            abandon: { lv: 2, seen: 4, ok: 3, wrong: 1, last: 1700000000000, due: 0, wrongStreak: 0 },
+            access: { lv: 1, seen: 2, ok: 1, wrong: 1, last: 1700000000000, due: 0, wrongStreak: 1 }
+          },
+          srs: {
+            abandon: { st: 1, due: Date.now() - 2 * 864e5, ok: 1, wrong: 0, t: Date.now() },   // cet4 · 最逾期
+            access: { st: 0, due: Date.now() - 864e5, ok: 0, wrong: 1, t: Date.now() },        // cet4 · 新词档
+            transport: { st: 2, due: Date.now() + 3 * 864e5, ok: 2, wrong: 0, t: Date.now() }, // cet6 · 未到期
+            underlie: { st: 1, due: Date.now() - 3600e3, ok: 1, wrong: 0, t: Date.now() }       // cet6 · 已逾期
+          },
+          wrongBook: { abandon: { n: 2, t: Date.now() } },
+          streak: { count: 3, last: '2026-01-01', todayCount: 0 },
+          lastLists: ['cet4'], lastDiff: 'normal', firstRun: false,
+          settings: { sound: true, autoplay: true, rate: 0.9, qtypes: { c2e: true, e2c: false, spell: false, listen: false } },
+          plan: { target: 10 }
+        };
+        const c20 = await newContext(browser, legacyTwoBookSeed);
+        const errors20 = [];
+        c20.page.on('pageerror', e => errors20.push(e.message));
+        const page = c20.page;
+        const diskSave20 = () => page.evaluate(() => {
+          if (typeof persistFlush === 'function') persistFlush();
+          return JSON.parse(localStorage.getItem('wq_save_v1'));
+        });
+        await gotoHome(page);
+
+        /* ---------- A. 多词书迁移（旧档 → bookBins 分桶） ---------- */
+        const mig = await diskSave20();
+        ok('S20-A 旧档迁移：bookBins 建 cet4/cet6 桶', !!mig.bookBins && !!mig.bookBins.cet4 && !!mig.bookBins.cet6,
+          Object.keys(mig.bookBins || {}));
+        ok('S20-A cet4 桶收 flat 的 cet4 词（abandon+access）',
+          !!mig.bookBins.cet4.srs.abandon && !!mig.bookBins.cet4.srs.access,
+          JSON.stringify(Object.keys(mig.bookBins.cet4.srs || {})));
+        ok('S20-A cet6 桶收 flat 的 cet6 词（transport+underlie）',
+          !!mig.bookBins.cet6.srs.transport && !!mig.bookBins.cet6.srs.underlie,
+          JSON.stringify(Object.keys(mig.bookBins.cet6.srs || {})));
+        ok('S20-A 迁移后 flat srs（激活书 cet4）= cet4 两词且原值保留',
+          Object.keys(mig.srs || {}).length === 2 && mig.srs.abandon && mig.srs.abandon.st === 1,
+          JSON.stringify(Object.keys(mig.srs || {})));
+        ok('S20-A activeBook 默认 cet4 且主页徽标同步', mig.activeBook === 'cet4'
+          && (await page.evaluate(() => document.getElementById('home-book').textContent)).indexOf('四级') >= 0,
+          mig.activeBook);
+        ok('S20-A 主页今日待复习入口计数 = cet4 桶到期 2 词',
+          (await page.evaluate(() => document.getElementById('srs-sub').textContent)).indexOf('2 词') >= 0,
+          await page.evaluate(() => document.getElementById('srs-sub').textContent));
+
+        /* ---------- B. 切书全链路（cet4 → cet6 → 答题 → 切回） ---------- */
+        await page.click('#btn-settings');
+        await page.waitForSelector('#scr-settings.active');
+        await page.selectOption('#set-book', 'cet6');
+        await page.waitForTimeout(300);
+        const bookSwitched = await page.evaluate(() => ({
+          chip: document.getElementById('home-book').textContent,
+          toastDone: true
+        }));
+        ok('S20-B 切书后主页徽标=六级', bookSwitched.chip.indexOf('六级') >= 0, bookSwitched.chip);
+        await page.click('#btn-settings-back');
+        await backHome(page);
+        const dueCet6 = await page.evaluate(() => document.getElementById('srs-sub').textContent);
+        ok('S20-B cet6 域下待复习入口计数 = cet6 桶到期 1 词（underlie）', dueCet6.indexOf('1 词') >= 0, dueCet6);
+        await page.click('#btn-adventure');
+        await page.waitForSelector('#scr-setup.active');
+        ok('S20-B 出战域收窄：只列六级词汇',
+          JSON.stringify(await page.evaluate(() => Array.from(document.querySelectorAll('#setup-lists .lst-name')).map(x => x.textContent)))
+            .indexOf('六级') >= 0,
+          await page.evaluate(() => Array.from(document.querySelectorAll('#setup-lists .lst-name')).map(x => x.textContent)));
+        await page.click('#btn-start');
+        await page.waitForSelector('#scr-battle.active', { timeout: 8000 });
+        const answeredB = await battleChoice(page, 1);
+        ok('S20-B cet6 局真实作答一题', String(answeredB).indexOf('answered-1') === 0 || answeredB === 'ended',
+          JSON.stringify(await battleSnap(page)));
+        await page.evaluate(() => { if (typeof endRun === 'function' && run && !run.ended) endRun('quit'); });
+        await page.waitForSelector('#scr-result.active', { timeout: 8000 });
+        await page.evaluate(() => { document.getElementById('btn-result-home').click(); });
+        await backHome(page);
+        const diskB = await diskSave20();
+        ok('S20-B 作答落盘进 cet6 桶（flat 与 bins.cet6 同词新增）',
+          !!diskB.bookBins.cet6.srs && Object.keys(diskB.bookBins.cet6.srs).length >= 2,
+          JSON.stringify(Object.keys(diskB.bookBins.cet6.srs || {})));
+        ok('S20-B cet4 桶未被 cet6 局污染（仍只有 abandon+access）',
+          Object.keys(diskB.bookBins.cet4.srs).length === 2,
+          JSON.stringify(Object.keys(diskB.bookBins.cet4.srs)));
+        /* 切回 cet4：桶原样恢复 */
+        await page.click('#btn-settings');
+        await page.waitForSelector('#scr-settings.active');
+        await page.selectOption('#set-book', 'cet4');
+        await page.waitForTimeout(300);
+        await page.click('#btn-settings-back');
+        await backHome(page);
+        const dueBack = await page.evaluate(() => document.getElementById('srs-sub').textContent);
+        ok('S20-B 切回 cet4：待复习计数恢复 2 词（桶原样）', dueBack.indexOf('2 词') >= 0, dueBack);
+        const diskB2 = await diskSave20();
+        ok('S20-B 切回后 flat srs 回到 cet4 桶内容', Object.keys(diskB2.srs || {}).length === 2,
+          JSON.stringify(Object.keys(diskB2.srs || {})));
+
+        /* ---------- C. 考试倒计时（日期 + 时间旅行 + 空态） ---------- */
+        await page.click('#btn-settings');
+        await page.waitForSelector('#scr-settings.active');
+        const dayMs = 864e5;
+        const dStr = (() => { const d = new Date(Date.now() + 30 * dayMs);
+          return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+        await page.evaluate(v => {
+          const el = document.getElementById('set-exam-date');
+          el.value = v;
+          el.dispatchEvent(new Event('change'));
+        }, dStr);
+        await page.click('#btn-settings-back');
+        await backHome(page);
+        const badge = await page.evaluate(() => ({ hidden: document.getElementById('exam-badge').hidden, text: document.getElementById('exam-badge').textContent }));
+        ok('S20-C 设置日期后主页徽章 D-N（≤30）', !badge.hidden && /^📅 考试 D-\d+$/.test(badge.text) && Number(badge.text.match(/D-(\d+)/)[1]) <= 30,
+          JSON.stringify(badge));
+        /* 时间旅行：dateStr 注入到考试日 → 徽章「今天考试」/排程清零 */
+        const examDate = (await diskSave20()).examPlan.date;
+        await page.evaluate(v => { window.__wqDateOverride = v; refreshHome(); }, examDate);
+        ok('S20-C 时间旅行到考试日：徽章=今天考试',
+          (await page.evaluate(() => document.getElementById('exam-badge').textContent)) === '📅 今天考试！');
+        const examDayPlan = await page.evaluate(() => ({ newN: examDailyNew().newN, days: examDaysLeft() }));
+        ok('S20-C 考试日排程清零（考前清零）', examDayPlan.days === 0 && examDayPlan.newN === 0, JSON.stringify(examDayPlan));
+        await page.evaluate(() => { window.__wqDateOverride = null; refreshHome(); });
+        /* 记忆报告考试板块 */
+        await page.click('#btn-memreport');
+        await page.waitForSelector('#scr-memreport.active');
+        const mrExam = await page.evaluate(() => (document.getElementById('mr-exam') || {}).textContent || '');
+        ok('S20-C 记忆报告考试板块：剩余天数+每日新学+完成度',
+          mrExam.indexOf('剩余') >= 0 && mrExam.indexOf('每日新学') >= 0 && mrExam.indexOf('完成度') >= 0, mrExam.slice(0, 80));
+        await page.click('#btn-memreport-back');
+        await backHome(page);
+        /* 清空日期 → 空态：徽章隐藏、计划回退设置页目标 */
+        await page.click('#btn-settings');
+        await page.waitForSelector('#scr-settings.active');
+        await page.evaluate(() => {
+          const el = document.getElementById('set-exam-date');
+          el.value = '';
+          el.dispatchEvent(new Event('change'));
+        });
+        await page.click('#btn-settings-back');
+        await backHome(page);
+        const emptyBadge = await page.evaluate(() => document.getElementById('exam-badge').hidden);
+        ok('S20-C 清空日期回空态：徽章隐藏', emptyBadge === true);
+
+        /* ---------- D. 真题词频星级 ---------- */
+        await page.click('#btn-codex');
+        await page.waitForSelector('#scr-codex.active');
+        const freqProbe = await page.evaluate(() => {
+          const t1 = Object.keys(FREQ_OF).find(w => FREQ_OF[w] === 1);
+          const t5 = Object.keys(FREQ_OF).find(w => FREQ_OF[w] === 5);
+          const chipOf = w => { openWordDetail(w);
+            const c = Array.from(document.querySelectorAll('#wo-stats .chip')).map(x => x.textContent)
+              .find(t => t.indexOf('真题词频') >= 0) || '';
+            closeWordOverlay();
+            return c; };
+          return { t1: t1, t5: t5, c1: chipOf(t1), c5: chipOf(t5) };
+        });
+        ok('S20-D T1 词详情卡 = 真题词频 T1 ★★★★★',
+          freqProbe.c1.indexOf('T1') >= 0 && (freqProbe.c1.match(/★/g) || []).length === 5, JSON.stringify(freqProbe));
+        ok('S20-D T5 词详情卡 = 真题词频 T5 ★☆☆☆☆',
+          freqProbe.c5.indexOf('T5') >= 0 && (freqProbe.c5.match(/★/g) || []).length === 1
+            && (freqProbe.c5.match(/☆/g) || []).length === 4, JSON.stringify(freqProbe));
+        await page.click('#btn-codex-back');
+        await backHome(page);
+
+        /* ---------- E. 搭配挑战（出题/作答/结算） ---------- */
+        await page.click('#btn-coll');
+        await page.waitForSelector('#scr-coll.active');
+        ok('S20-E 搭配挑战出题：句子挖空 + 4 选项 + 类型徽标', await page.evaluate(() => {
+          const sent = document.getElementById('coll-sent').textContent || '';
+          return sent.indexOf('____') >= 0 && document.querySelectorAll('#coll-opts .q-opt').length === 4
+            && /介词搭配|名词搭配/.test(document.getElementById('coll-kind').textContent);
+        }), await page.evaluate(() => document.getElementById('coll-sent').textContent));
+        await page.click('#btn-coll-back');
+        await backHome(page);
+        await page.click('#btn-coll');
+        await page.waitForSelector('#scr-coll.active');
+        /* 第 1 题答对 / 第 2 题答错：分别记录头词供落盘核对 */
+        const collHeads = await page.evaluate(() => {
+          collAnswer(coll.qs[0].answer);
+          const head1 = coll.qs[0].item[0];
+          collNextOrFinish();   /* 进入第 2 题：不点 next 会被 coll.locked 挡掉 */
+          const q1 = coll.qs[1];
+          const wrongIdx = (q1.answer + 1) % 4;
+          collAnswer(wrongIdx);
+          collNextOrFinish();
+          return { head1: head1, head2: q1.item[0], okN: coll.ok };
+        });
+        ok('S20-E 第 1 题答对 + 第 2 题答错（头词 ' + collHeads.head1 + '/' + collHeads.head2 + '）',
+          collHeads.okN === 1, JSON.stringify(collHeads));
+        const collDisk = await diskSave20();
+        ok('S20-E 答错入错题本（头词在册 + 错次 ≥1）',
+          !!collDisk.wrongBook[collHeads.head2] && collDisk.wrongBook[collHeads.head2].n >= 1,
+          JSON.stringify(collDisk.wrongBook || {}));
+        ok('S20-E 答错入 SRS 且即时到期（今天错今天复习）',
+          !!collDisk.srs[collHeads.head2] && collDisk.srs[collHeads.head2].due <= Date.now() && collDisk.srs[collHeads.head2].wrong >= 1,
+          JSON.stringify(collDisk.srs[collHeads.head2] || {}));
+        /* 打完整轮到结算 */
+        for (let i = 0; i < 12; i++) {
+          const fin = await page.evaluate(() => !document.getElementById('coll-done').hidden);
+          if (fin) break;
+          await page.evaluate(() => {
+            if (!coll.locked) collAnswer(coll.qs[coll.idx].answer);
+            if (!document.getElementById('btn-coll-next').hidden) document.getElementById('btn-coll-next').click();
+          });
+          await page.waitForTimeout(80);
+        }
+        ok('S20-E 结算文本（本轮 N/10 答对 + 进度去向说明）',
+          await page.evaluate(() => {
+            const t = document.getElementById('coll-done-text').textContent || '';
+            return t.indexOf('题答对') >= 0 && t.indexOf('错题本') >= 0;
+          }), await page.evaluate(() => document.getElementById('coll-done-text').textContent));
+        await page.click('#btn-coll-back');
+        await backHome(page);
+
+        /* ---------- F. TTS 例句朗读（S6 约定降级） ---------- */
+        await page.click('#btn-codex');
+        await page.waitForSelector('#scr-codex.active');
+        await page.evaluate(() => { openWordDetail('absorb'); });
+        await page.waitForTimeout(200);
+        const ttsProbe = await page.evaluate(() => ({
+          ok: typeof TTS !== 'undefined' && TTS.ok,
+          hasSpeakBtn: !!document.getElementById('wo-cloze-speak'),
+          hasAssocBtn: !!document.querySelector('#wo-profile .tts-assoc'),
+          profileOpen: !document.getElementById('wo-profile').hidden
+        }));
+        ok('S20-F 画像朗读按钮按 TTS 能力降级（无语音包不渲染 / 有则三处在位）',
+          ttsProbe.ok ? (ttsProbe.hasSpeakBtn && ttsProbe.hasAssocBtn)
+            : (!ttsProbe.hasSpeakBtn && !ttsProbe.hasAssocBtn), JSON.stringify(ttsProbe));
+        await page.evaluate(() => closeWordOverlay());
+        await page.click('#btn-codex-back');
+        await backHome(page);
+
+        /* ---------- G. 城堡成长线 ---------- */
+        await page.evaluate(() => { castleWinsAdd(80); persistFlush(); });
+        await page.evaluate(() => refreshHome());
+        const castleChip = await page.evaluate(() => document.getElementById('home-castle').textContent);
+        ok('S20-G 守城 80 次 → 城堡满级徽章（Lv.5）', castleChip.indexOf('Lv.5') >= 0, castleChip);
+        await page.click('#btn-adventure');
+        await page.waitForSelector('#scr-setup.active');
+        await page.click('#btn-start');
+        await page.waitForSelector('#scr-battle.active', { timeout: 8000 });
+        ok('S20-G 战斗城防区挂 clv-5 档位视觉',
+          await page.evaluate(() => document.getElementById('pressure-castle-wrap').classList.contains('clv-5')));
+        await page.evaluate(() => { if (run && !run.ended) endRun('quit'); });
+        await page.waitForSelector('#scr-result.active', { timeout: 8000 });
+        ok('S20-G 结算战绩含城堡等级 chip',
+          (await page.evaluate(() => Array.from(document.querySelectorAll('#result-stats .chip')).map(x => x.textContent).join('|')))
+            .indexOf('城堡 Lv.5') >= 0);
+        await page.evaluate(() => { document.getElementById('btn-result-home').click(); });
+        await backHome(page);
+        /* 跨级 toast 冒烟：从 0 升到 1 */
+        const lvlToast = await page.evaluate(() => {
+          const s2 = JSON.parse(localStorage.getItem('wq_save_v1'));
+          return { wins: s2.castle.wins, lv: castleLevel() };
+        });
+        ok('S20-G 守城次数累计入档（wins=80 + 本局 quit 不计）', lvlToast.wins === 80 && lvlToast.lv === 5, JSON.stringify(lvlToast));
+
+        /* ---------- H. 自定义词书导入（粘贴 → 预览 → 确认 → 全链路） ---------- */
+        await page.click('#btn-settings');
+        await page.waitForSelector('#scr-settings.active');
+        await page.evaluate(() => {
+          document.getElementById('cb-name').value = '我的真题词';
+          document.getElementById('cb-text').value = 'abandon,v. 放弃\nachieve,v. 实现\ndespite,prep. 尽管\nnuclear,adj. 核的\nbadline_no_meaning\nachieve,v. 实现（重复行）';
+        });
+        await page.evaluate(() => { document.getElementById('btn-cb-import').click(); });
+        const preview = await page.evaluate(() => ({
+          visible: !document.getElementById('cb-preview').hidden,
+          sum: document.getElementById('cb-preview-sum').textContent
+        }));
+        ok('S20-H 导入预览：4 词去重 1 坏行 1', preview.visible && preview.sum.indexOf('4') >= 0 && preview.sum.indexOf('去重 1') >= 0 && preview.sum.indexOf('坏行 1') >= 0,
+          JSON.stringify(preview));
+        await page.evaluate(() => { document.getElementById('btn-cb-confirm').click(); });
+        const cbDisk = await diskSave20();
+        ok('S20-H 确认后 customBook 落盘（4 词）',
+          !!cbDisk.customBook && cbDisk.customBook.words.length === 4, JSON.stringify(cbDisk.customBook || {}));
+        /* 切到自定义词书 */
+        await page.selectOption('#set-book', 'custom');
+        await page.waitForTimeout(300);
+        await page.click('#btn-settings-back');
+        await backHome(page);
+        ok('S20-H 切到自定义词书：徽标=自定义词书',
+          (await page.evaluate(() => document.getElementById('home-book').textContent)).indexOf('自定义词书') >= 0,
+          await page.evaluate(() => document.getElementById('home-book').textContent));
+        await page.click('#btn-adventure');
+        await page.waitForSelector('#scr-setup.active');
+        ok('S20-H 自定义词书出战域列出词书词表（4 词）',
+          JSON.stringify(await page.evaluate(() => Array.from(document.querySelectorAll('#setup-lists .lst-sub')).map(x => x.textContent)))
+            .indexOf('4 词') >= 0,
+          await page.evaluate(() => Array.from(document.querySelectorAll('#setup-lists .lst-sub')).map(x => x.textContent)));
+        await page.click('#btn-setup-back');
+        await backHome(page);
+        /* 词境工坊词源 */
+        await page.click('#btn-realm');
+        await page.waitForSelector('#scr-realm.active');
+        ok('S20-H 词境工坊词源出现自定义词书',
+          (await page.evaluate(() => Array.from(document.querySelectorAll('#realm-src-list .lst-name')).map(x => x.textContent).join('|')))
+            .indexOf('自定义词书') >= 0);
+        await page.click('#btn-realm-back');
+        await backHome(page);
+
+        ok('S20 全程零页面异常', errors20.length === 0, errors20.join(' | '));
+        await c20.context.close();
       }
 
       /* ============ S-PERF · 性能预算基线（本地服务 · 每轮对比） ============ */

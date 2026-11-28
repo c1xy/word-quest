@@ -851,6 +851,8 @@ body {
   #codex-search { min-height: 44px; }
   #realm-intro { min-height: 44px; }
   #custom-name { min-height: 44px; }
+  /* r21 设置页新控件（词书切换 / 考试日期 / 自定义词书导入）同补 44px 触控目标 */
+  #set-book, #set-exam-book, #set-exam-date, #cb-name, #cb-text { min-height: 44px; }
 }
 
 /* 矮竖屏（宽 ≤480 且高 ≤700，如小屏安卓）：再压一档，保证战斗一屏放下 */
@@ -1974,3 +1976,68 @@ a.btn { text-decoration: none; display: inline-block; }
 .cc-hl { color: #e5484d; font-weight: 800; padding: 0 1px; }
 .cc-sent { margin-top: 6px; font-size: 11px; line-height: 1.6; color: var(--c-sub); }
 .cc-sent .cc-hl { color: var(--c-accent); }
+
+/* ==================== r21 多词书 / 考试倒计时 / 搭配挑战 / 城堡成长线 ==================== */
+/* 主页考试倒计时徽章（D-N）：琥珀强调，无日期时整颗隐藏（空态） */
+.exam-badge {
+  border-color: rgba(224, 164, 92, .65) !important;
+  background: rgba(224, 164, 92, .16) !important;
+  color: #ffd166 !important;
+  font-weight: 700;
+}
+/* 主页城堡徽章：随等级抬升描边/底色的金色浓度（静态类切换，零动画预算） */
+#home-castle.clv-1 { opacity: .92; }
+#home-castle.clv-2 { border-color: rgba(255, 209, 102, .55) !important; background: rgba(255, 209, 102, .10) !important; }
+#home-castle.clv-3 { border-color: rgba(255, 209, 102, .8) !important; background: rgba(255, 209, 102, .16) !important; }
+#home-castle.clv-4 { border-color: rgba(255, 209, 102, .95) !important; background: rgba(255, 209, 102, .22) !important; color: #ffd166 !important; }
+#home-castle.clv-5 { border-color: #ffd166 !important; background: rgba(255, 209, 102, .3) !important; color: #ffd166 !important;
+  box-shadow: 0 0 10px rgba(255, 209, 102, .45); font-weight: 800; }
+/* 战斗页城堡成长视觉：Lv2 金光 → Lv3 旌旗 → Lv4 巨盾 → Lv5 王冠 + 满级金辉
+   （::before/::after 静态 content，@keyframes 白名单不受影响；不与 dmg-* 受击档互斥，
+   受击动画类叠加时优先级相同但 castleBurn/castleHitA 只写 filter/transform） */
+.pressure-castle-wrap.clv-2 .pressure-castle { filter: drop-shadow(0 2px 3px rgba(0,0,0,.5)) drop-shadow(0 0 5px rgba(255,209,102,.4)); }
+.pressure-castle-wrap.clv-3 .pressure-castle { filter: drop-shadow(0 2px 3px rgba(0,0,0,.5)) drop-shadow(0 0 6px rgba(255,209,102,.55)); }
+.pressure-castle-wrap.clv-3 .pressure-castle::after {
+  content: '🚩'; position: absolute; top: -9px; right: -7px; font-size: 11px; line-height: 1;
+}
+.pressure-castle-wrap.clv-4 .pressure-castle { filter: drop-shadow(0 2px 3px rgba(0,0,0,.5)) drop-shadow(0 0 8px rgba(255,209,102,.7)); }
+.pressure-castle-wrap.clv-4 .pressure-castle::after {
+  content: '🚩'; position: absolute; top: -9px; right: -7px; font-size: 11px; line-height: 1;
+}
+.pressure-castle-wrap.clv-4 .pressure-castle::before {
+  content: '🛡️'; position: absolute; bottom: -8px; left: -9px; font-size: 11px; line-height: 1;
+}
+.pressure-castle-wrap.clv-5 .pressure-castle { filter: drop-shadow(0 2px 3px rgba(0,0,0,.5)) drop-shadow(0 0 10px rgba(255,209,102,.95)); }
+.pressure-castle-wrap.clv-5 .pressure-castle::after {
+  content: '👑'; position: absolute; top: -10px; right: -8px; font-size: 12px; line-height: 1;
+}
+.pressure-castle-wrap.clv-5 .pressure-castle::before {
+  content: '🛡️'; position: absolute; bottom: -8px; left: -9px; font-size: 11px; line-height: 1;
+}
+/* 搭配挑战（scr-coll）：句子卡复用 lab-word 字级，挖空金框、答案高亮 */
+.coll-sent {
+  font-size: 24px; font-weight: 800; letter-spacing: .3px; text-align: center;
+  padding: 8px 6px 6px; word-break: break-word; line-height: 1.5;
+}
+.coll-blank {
+  color: #ffd166; border-bottom: 2px solid rgba(255, 209, 102, .6); padding: 0 6px;
+  letter-spacing: 2px;
+}
+.coll-ans { color: #ffd166; }
+.coll-sent .coll-ans, .coll-sent .coll-blank { font-style: normal; }
+/* 设置页 · 自定义词书导入预览 */
+.cb-preview-list { margin: 6px 0; border: 1px solid rgba(127, 140, 170, .3); border-radius: 10px;
+  background: rgba(20, 26, 40, .3); padding: 6px 10px; max-height: 180px; overflow: auto; }
+.cb-row { display: flex; gap: 10px; font-size: 13px; padding: 2px 0; align-items: baseline; }
+.cb-row b { color: var(--c-accent); flex: none; }
+.cb-row span { color: var(--c-sub); word-break: break-all; }
+.cb-info { margin: 4px 0 8px; }
+/* 记忆报告 · 考试倒计时板块 */
+.mr-exam-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.mr-exam-bar { height: 14px; border-radius: 7px; background: rgba(127, 140, 170, .18); overflow: hidden; }
+.mr-exam-bar i { display: block; height: 100%; border-radius: 7px;
+  background: linear-gradient(90deg, #4f9d69, #ffd166); transition: width var(--t-dur, .25s) var(--t-ease, ease); }
+/* 词详情卡 · 例句/词景朗读小按钮（随 TTS 能力渲染，无按钮时不占位） */
+.tts-assoc { margin-left: 6px; vertical-align: middle; }
+.cc-speak { margin-left: 4px; }
+#wo-cloze-speak { margin-left: 6px; }

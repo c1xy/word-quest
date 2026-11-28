@@ -27,7 +27,7 @@
   });
 })();
 </script>
-<link rel="stylesheet" href="style.css?v=20261121b">
+<link rel="stylesheet" href="style.css?v=20261122a">
 </head>
 <body>
 <div id="app">
@@ -42,11 +42,14 @@
       <!-- 新玩家引导条：存档 firstRun 为真时显示，完成首次冒险通关后永久隐藏（game.js refreshHome/stageClear） -->
       <button class="guide-bar" id="btn-guide" hidden>🧭 新来的勇者？<b>从这里开始 → 主线冒险</b></button>
       <div class="stat-chips">
+        <span class="chip" id="home-book">🎯 四级词汇</span>
         <span class="chip">⭐ Lv.<b id="home-level">1</b></span>
         <span class="chip">🔥 连续打卡 <b id="home-streak">0</b> 天</span>
         <span class="chip">🪙 金币 <b id="home-coins">0</b></span>
         <span class="chip">📚 已掌握 <b id="home-mastered">0</b> 词</span>
         <span class="chip">✏️ 今日答题 <b id="home-today">0</b> 题</span>
+        <span class="chip" id="home-castle">🏰 城堡 Lv.1</span>
+        <span class="chip exam-badge" id="exam-badge" hidden></span>
       </div>
       <div class="plan-card" id="plan-card">
         <div class="plan-ring">
@@ -89,6 +92,9 @@
             </button>
             <button class="btn btn-big" id="btn-lab">
               🧪 词根合成实验室<small>拆词根 · 合成词 · 生词也能猜出七八分</small>
+            </button>
+            <button class="btn btn-big" id="btn-coll">
+              🔗 搭配挑战<small>高频短语搭配挖空 · 答错进错题本</small>
             </button>
             <button class="btn btn-big" id="btn-dict">
               🎧 听写挑战<small>全听音拼写 · 无语音降级首字母</small>
@@ -390,6 +396,8 @@
       <h3 class="section-title">📈 未来 7 天到期曲线</h3>
       <canvas class="mr-canvas" id="mr-canvas" width="560" height="180" role="img" aria-label="未来 7 天到期单词数量柱状图"></canvas>
       <p class="hint" id="mr-due-total"></p>
+      <h3 class="section-title">📅 考试倒计时计划（r21）</h3>
+      <div id="mr-exam"></div>
       <h3 class="section-title">🔥 遗忘热点 Top10（错次 × 逾期加权）</h3>
       <div class="mr-hotspots" id="mr-hotspots"></div>
       <div class="setup-actions">
@@ -448,6 +456,40 @@
       <div class="setup-actions">
         <button class="btn btn-small" id="btn-lab-back">← 返回</button>
         <button class="btn btn-primary btn-big" id="btn-lab-start">🚪 进入实验室</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 搭配挑战（r21 高频短语搭配包） ============ -->
+  <section class="screen" id="scr-coll" tabindex="-1">
+    <div class="panel">
+      <h2 class="panel-title">🔗 搭配挑战</h2>
+      <div id="coll-intro">
+        <p class="hint">高频短语搭配小挑战：从真题高频的<b>动词+介词</b>与<b>动词+名词</b>搭配里挖空一个词，四选一补全句子。选对搭配，句子才地道——答错按头词记入错题本并可入间隔重复（今天错今天复习）。键盘 <b>1 2 3 4</b> 可作答。</p>
+      </div>
+      <div class="match-stats">
+        <span class="chip" id="coll-round">🔗 第 1/10 题</span>
+        <span class="chip" id="coll-kind">🧩 介词搭配</span>
+        <span class="chip" id="coll-ok">✅ 答对 0</span>
+      </div>
+      <div id="coll-play" hidden>
+        <div class="coll-sent" id="coll-sent">Loading…</div>
+        <p class="hint" id="coll-hint"></p>
+        <div class="q-options lab-opts" id="coll-opts"></div>
+        <div class="lab-feedback" id="coll-feedback" hidden></div>
+        <div class="setup-actions">
+          <button class="btn btn-primary btn-small" id="btn-coll-next" hidden>➡️ 下一题</button>
+        </div>
+      </div>
+      <div id="coll-done" hidden>
+        <p class="lab-done-text" id="coll-done-text"></p>
+        <div class="setup-actions">
+          <button class="btn btn-primary btn-small" id="btn-coll-again">🔄 再来一轮</button>
+        </div>
+      </div>
+      <div class="setup-actions">
+        <button class="btn btn-small" id="btn-coll-back">← 返回</button>
+        <button class="btn btn-primary btn-big" id="btn-coll-start">🔗 开始挑战</button>
       </div>
     </div>
   </section>
@@ -637,6 +679,44 @@
     <div class="panel">
       <h2 class="panel-title">⚙️ 设置</h2>
 
+      <h3 class="section-title">📚 词书</h3>
+      <label class="setting-row"><span>📖 当前词书（进度分桶保存）</span>
+        <select id="set-book" class="plan-select" aria-label="词书切换"></select>
+      </label>
+      <p class="hint" id="book-hint"></p>
+
+      <h3 class="section-title">📅 考试倒计时</h3>
+      <label class="setting-row"><span>📝 考试日期</span>
+        <input type="date" id="set-exam-date" aria-label="考试日期">
+      </label>
+      <label class="setting-row"><span>📚 目标词书</span>
+        <select id="set-exam-book" class="plan-select" aria-label="考试目标词书"></select>
+      </label>
+      <p class="hint" id="exam-hint">未设置考试日期（空态）：主页不显示倒计时徽章，计划按「每日新词目标」排程。</p>
+
+      <h3 class="section-title">📥 自定义词书导入</h3>
+      <p class="hint">每行一个词条：<code>word,释义</code>（逗号或制表符分隔，如 <code>abandon,v. 放弃</code>）。自动去重，上限 2000 词，导入前先预览确认。</p>
+      <div class="custom-editor">
+        <input type="text" id="cb-name" placeholder="词书名称，如：我的考研真题词" maxlength="20" aria-label="自定义词书名称">
+        <textarea id="cb-text" rows="4" placeholder="abandon,v. 放弃&#10;absorb,v. 吸收&#10;（每行一个词条，word,释义）" aria-label="自定义词书内容（每行 word,释义）"></textarea>
+        <div class="setup-actions">
+          <button class="btn btn-small btn-primary" id="btn-cb-import">📥 解析并预览</button>
+        </div>
+        <p class="hint" id="cb-hint"></p>
+        <div id="cb-preview" hidden>
+          <p class="hint" id="cb-preview-sum"></p>
+          <div id="cb-preview-list" class="cb-preview-list"></div>
+          <div class="spell-actions">
+            <button class="btn btn-tiny" id="btn-cb-cancel">取消</button>
+            <button class="btn btn-primary btn-tiny" id="btn-cb-confirm">✅ 确认导入</button>
+          </div>
+        </div>
+      </div>
+      <div id="cb-info" class="cb-info"></div>
+      <div class="setup-actions">
+        <button class="btn btn-small danger" id="btn-cb-clear" hidden>🗑️ 清除词书</button>
+      </div>
+
       <label class="setting-row"><span>🔔 音效</span><input type="checkbox" id="set-sound" checked></label>
       <label class="setting-row"><span>🔊 自动发音（答题后读一遍单词）</span><input type="checkbox" id="set-autoplay" checked></label>
       <label class="setting-row"><span>🎵 背景音乐</span><input type="checkbox" id="set-bgm" checked></label>
@@ -711,7 +791,14 @@
         <p><b>⚡ 蓄力一击</b>战斗中<b>点一下怪物</b>（或题目下方「⚡」按钮）开始蓄力，约 1 秒后自动释放：怪物掉 1 血（先打碎石肤护盾；天赋「蓄雷一击」让蓄力伤害翻倍）；怪物只剩 1 血时改为<b>震慑</b>——击退敌军压境（「连击之魂」增强击退），对 BOSS 释放还能吃到「屠龙蓄能」金币加成。每题限一次，蓄力期间答题计时照常走，权衡好出手时机！</p>
         <p><b>🃏 记忆配对手感</b>卡片可以点击翻转，也可以<b>按住拖拽</b>——把单词卡直接撞向它的释义卡（或反过来）一击配对；拖错了对方会亮出来 0.7 秒再弹回，顺便也认了个脸熟。不用鼠标也行：<b>Tab 聚焦到卡上，Enter / 空格翻牌</b>——翻完焦点停在原卡原地，接着 Tab 就是下一张，不用每翻一张都从头数起。</p>
         <p><b>🏰 城防读脸</b>敌军压境条越满，城堡裂纹越多、火光越旺——看到城堡烧起来就该拼命答题了！每只怪物的光环颜色代表出题词的<b>词性</b>（金=名词、红=动词、紫=形容词、青=副词），头顶的角越多血越厚；答完题怪物脚下会亮出这个词的<b>词根符文</b>。</p>
-        <p><b>⌨️ 小技巧</b>选择题可按键盘 <b>1 2 3 4</b> 作答（词根合成实验室同样适用）；拼写题可直接敲键盘字母——<b>中文输入法状态下也能用</b>（游戏按物理键位识别），若个别按键仍无反应，可切换到英文输入法。</p>
+        <p><b>⌨️ 小技巧</b>选择题可按键盘 <b>1 2 3 4</b> 作答（词根合成实验室与搭配挑战同样适用）；拼写题可直接敲键盘字母——<b>中文输入法状态下也能用</b>（游戏按物理键位识别），若个别按键仍无反应，可切换到英文输入法。</p>
+        <p><b>📚 词书（r21 多词书架构）</b>内置 <b>四级（821 词）</b>与 <b>六级（2088 词）</b>两本词书，设置页可随时切换，并预留<b>考研 / 雅思 / 托福</b>词书槽与<b>自定义词书</b>槽。切换词书后：出题域收窄到该词书，<b>SRS 排程、错题本、图鉴、成就的「掌握词数」进度都按词书分桶保存</b>——四级刷到一半切六级，两边的档位互不串扰，切回原样续学。旧存档首次加载自动按词典归属平移拆桶（四级词进四级桶、六级词进六级桶、自定义词库词进自定义桶），进度零丢失。</p>
+        <p><b>📥 自定义词书导入</b>设置页「📥 自定义词书导入」粘贴你自己的词表（每行 <code>word,释义</code>，逗号或制表符分隔），<b>解析预览 → 确认导入</b>：自动去重、坏行忽略、上限 2000 词。导入的词书进全链路——设置页切到它即可出战与复习（SRS 进度在 custom 桶），图鉴按它浏览，词境工坊里也能选它当词源。</p>
+        <p><b>📅 考试倒计时计划</b>设置页「📅 考试倒计时」选<b>考试日期 + 目标词书</b>：游戏自动按「剩余词数 ÷ 剩余天数」排<b>每日新学量</b>（单日上限 50 词），当天到期的复习词并入当日计划总量（复习优先，总量超 60 时新词自动让位）；主页出现 <b>「📅 考试 D-N」倒计时徽章</b>，考试日当天显示「今天考试！」且排程清零，考完自动隐藏。<b>🧠 记忆报告</b>新增「考试倒计时计划」板块：目标词书 / 剩余天数 / 剩余词数 / 每日新学量 / 今日总量与总完成度一览。</p>
+        <p><b>📊 真题词频 T1-T5</b>内置 2909 词已按真题词频近似分五档（T1=真题最高频 500 词 → T5=低频长难词，口径见 README）：冒险与复习出题<b>按学习阶段加权</b>——前期 T1 高频词权重最高，随 T1 掌握率上升逐步放开 T4/T5 低频词，先吃透高频再延伸；「⚡ 高频核心 500」主题包的词集与 T1 完全一致。词详情卡显示<b>「真题词频 T# ★★★★☆」</b>星级。</p>
+        <p><b>🔗 搭配挑战</b>主页「📅 每日仪式 → 🔗 搭配挑战」：10 题一轮的高频短语搭配挖空——<b>介词搭配</b>（depend ___ hard work）与<b>名词搭配</b>（make a decision）四选一，看句子 + 关键词提示选搭配词。答对得金币，<b>答错按头词记入错题本并可入间隔重复</b>（今天错今天复习）；全对有大额金币奖励。键盘 1-4 作答。</p>
+        <p><b>🔊 例句朗读（听读闭环）</b>词详情卡的记忆画像里，<b>例句行与词景联想行都挂了 🔊 朗读按钮</b>：例句按整句朗读（挖空处读目标词本身），易混词对比卡的两条例句也各自可朗读——语速比全局稍慢（en-US），配合口语跟读（识别）形成「听得懂 → 读得出」闭环。浏览器不支持语音合成时按钮自动隐藏，不影响其他功能。</p>
+        <p><b>🏰 单词城堡（成长线）</b>每次<b>完整守城成功</b>（冒险 / 每日远征 / 词魂肉鸽 / 词境 / 主题包通关）累计 1 点守城战绩，城堡随战绩升到 5 级，外观逐级雄伟：<b>Lv.1</b> 平实小堡（0 起）→ <b>Lv.2</b> 金光初现（守城 5 次）→ <b>Lv.3</b> 旌旗加身（15 次）→ <b>Lv.4</b> 巨盾护城（35 次）→ <b>Lv.5</b> 王冠加顶金辉满溢（70 次）。主页徽章、战斗城防区、结算战绩与分享卡都会展示当前城堡等级。无尽挑战无通关终局，不计入守城战绩。</p>
         <p><b>🔥 连续打卡</b>每天答题就会累计，中断会清零，坚持就是胜利！</p>
       </div>
       <div class="setup-actions">
@@ -855,9 +942,10 @@
 
 </div>
 
-<script src="libs/qrcode.min.js?v=20261121b"></script>
-<script src="words.js?v=20261121b"></script>
-<script src="sentences.js?v=20261121b"></script>
-<script src="game.js?v=20261121b"></script>
+<script src="libs/qrcode.min.js?v=20261122a"></script>
+<script src="words.js?v=20261122a"></script>
+<script src="sentences.js?v=20261122a"></script>
+<script src="collocations.js?v=20261122a"></script>
+<script src="game.js?v=20261122a"></script>
 </body>
 </html>

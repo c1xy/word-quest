@@ -29,12 +29,18 @@ function section(fromMark, toMark) {
 const wordsSrc = fs.readFileSync(path.join(ROOT, 'words.js'), 'utf8');
 const wordsBox = {};
 new Function('box', wordsSrc + '; box.WORD_LISTS = WORD_LISTS; box.ALL_WORDS = ALL_WORDS; box.MEANING_OF = MEANING_OF; box.EMOJI_OF = EMOJI_OF;' +
-  ' box.CODE_ROOT_EXT = CODE_ROOT_EXT; box.CODE_PREFIX_EXT = CODE_PREFIX_EXT; box.CODE_SUFFIX_EXT = CODE_SUFFIX_EXT; box.CONFUSE_SEED = CONFUSE_SEED;')(wordsBox);
+  ' box.CODE_ROOT_EXT = CODE_ROOT_EXT; box.CODE_PREFIX_EXT = CODE_PREFIX_EXT; box.CODE_SUFFIX_EXT = CODE_SUFFIX_EXT; box.CONFUSE_SEED = CONFUSE_SEED;' +
+  ' box.FREQ_OF = FREQ_OF; box.WORD_BOOKS = WORD_BOOKS; box.WORD_BOOK_OF = WORD_BOOK_OF;')(wordsBox);
 
 /* ---------- 例句语料（sentences.js，r20：独立文件零依赖） ---------- */
 const sentencesSrc = fs.readFileSync(path.join(ROOT, 'sentences.js'), 'utf8');
 const sentBox = {};
 new Function('box', sentencesSrc + '; box.SENTENCES_OF = SENTENCES_OF;')(sentBox);
+
+/* ---------- 搭配数据（collocations.js，r21：独立文件零依赖） ---------- */
+const collSrc = fs.readFileSync(path.join(ROOT, 'collocations.js'), 'utf8');
+const collBox = {};
+new Function('box', collSrc + '; box.COLLOCATIONS = COLLOCATIONS;')(collBox);
 
 /* ---------- 桩环境 ---------- */
 const toasts = [];
@@ -83,6 +89,18 @@ const env = {
   Rec: { ok: false, listening: false, start() {} },
   BGM: { start() {}, stop() {} },
   meaningOfAny: function (w) { return wordsBox.MEANING_OF[w] || ''; },
+  shuffle: function (arr) {                // r21 搭配切片 collBuildQ 用（与 game.js 小工具同式）
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  },
+  FREQ_OF: wordsBox.FREQ_OF,               // r21 词频加权/词书分桶切片用（words.js 数据）
+  WORD_BOOKS: wordsBox.WORD_BOOKS,
+  WORD_BOOK_OF: wordsBox.WORD_BOOK_OF,
+  COLLOCATIONS: collBox.COLLOCATIONS,
   listById: function (id) {                      // 快照清洗用它验词表 id（relaySanitizeSnapshot:6544）
     var hit = null;
     (wordsBox.WORD_LISTS || []).some(function (l) { if (l.id === id) { hit = l; return true; } });
@@ -110,16 +128,28 @@ const secCode    = section('/* ========================= 词汇密码', '/* ====
 const secProfile = section('/* ========================= 记忆画像', '/* ========================= 设置');   // r20：例句语料/词族图谱
 const secConfuse = section('/* ========================= 易混词对比卡', 'function showScreen(id) {');   // r20：易混词挖掘/对比卡
 const secMemReport = section('/* ========================= 🧠 记忆报告', '/* ========================= 错题本');   // r20b：记忆报告数据面（due|0 截断回归钉）
+const secPool     = section('/* ========================= 词池', '/* ========================= 单元制');            // r21：allLists/listById/buildPool（词书域用）
+const secBook     = section('/* ========================= 词书注册表与分桶（r21 多词书架构）', '/* ========================= 主题挑战包');   // r21：词书注册表/分桶切换
+const secExam     = section('function dateKey(d) {', '/* ========================= 记忆配对');   // r21：考试排程（dateKey 起切片，dateStr 时间旅行）
+const secFreq     = section('/* ========================= 真题词频加权（r21）', '/* ========================= 出题');   // r21：词频加权纯函数
+const secColl     = section('/* ========================= 搭配挑战（r21 高频短语搭配包）', '/* ========================= 学习统计图表');   // r21：搭配池构建
+const secCustomBook = section('/* ========================= 自定义词书导入（r21）', '/* ========================= 存档导出 / 导入');   // r21：粘贴解析纯函数
 
 const loader = new Function('__env',
   'with (__env) {\n' +
   secCode + '\n;__env.xCode = { parseCode, wordCode, wordFamily, wordClanOf, codeRootMean, codeDict, sentencesOf, blankWordIn, boldWordIn };\n' +
-  secSave + '\n;__env.xSave = { defaultSave, loadSave, sanitizeSave, numOr, intOr, objOr, arrOr, ownKey, persistNow, persistCancel };\n' +
+  secSave + '\n;__env.xSave = { defaultSave, loadSave, sanitizeSave, numOr, intOr, objOr, arrOr, ownKey, persistNow, persistCancel, cleanSrsMap, cleanMasteryMap, cleanWrongBookMap, cleanConfuseMap, WORD_BOOK_IDS, CUSTOM_BOOK_MAX };\n' +
   secScene + '\n;__env.xScene = { sceneOf, sceneHookOf, sceneCatOf, syllablesOf, clozeOf, SCENE_CATS, SCENE_MEAN_MATCH, CLOZE_TPL };\n' +
   secConsts + '\n;__env.xConsts = { BOSS_MODS, IV_MIN, DIFFS, setBossMods: function (m) { BOSS_MODS = m; } };\n' +
   secRng + '\n' +
   secAch + '\n;__env.xAch = { ACH, checkAch, unlockAch, masteredCount, addXp, talentRankSum, TALENTS };\n' +
   secMastery + '\n;__env.xMastery = { updateMastery, getM, bumpToday, srsGet, srsReview, fsrsReview, fsrsDerive, fsrsMult, fsrsRound1, srsDueList, srsCountToday, srsEndOfToday, srsTierName, startSrsReview, SRS_INTERVAL_DAYS, SRS_STAGE_MAX, SRS_TIERS, SRS_SESSION_MAX, FSRS_S_MAX };\n' +
+  secPool + '\n;__env.xPool = { allLists, listById, buildPool };\n' +
+  secBook + '\n;__env.xBook = { wordBookById, bookListIds, customBookList, allBookLists, wordBookReady, wordBookWordCount, wordBookName, activeBookId, setActiveBook, bookWords, bookMasteryMap, emptyBookBin };\n' +
+  secExam + '\n;__env.xExam = { examTodayStr, examDateOk, examDateParse, examDaysLeft, examRemainingWords, examPlanActive, examDailyNew, planNewTarget };\n' +
+  secFreq + '\n;__env.xFreq = { freqOf, freqStage, freqWeight, FREQ_BASE, FREQ_HAS_DATA };\n' +
+  secColl + '\n;__env.xColl = { collPool, collBuildQ };\n' +
+  secCustomBook + '\n;__env.xCustomBook = { parseCustomBookText };\n' +
   secDeflate + '\n;__env.xDeflate = { WQ_DEFLATE };\n' +
   secRelay + '\n;__env.xRelay = { RELAY_TEXT_PREFIX, RELAY_QR_MAX_URL, relayBuildPayload, relayParsePayload, relayBuildCode, relayTextToPayload, relayPlanShards, relayShardPayload, relayAcceptShard, relayPartsLoad, relayPartsClear, wqB64Enc, wqB64Dec, wqUtf8Enc, wqUtf8Dec, relaySanitizeSnapshot };\n' +
   secRealm + '\n;__env.xRealm = { REALM_TEXT_PREFIX, REALM_MAX_WORDS, sanitizeRealm, realmBuildPayload, realmParsePayload, realmBuildCode, realmTextToPayload, realmDraftBuild, realmCollectDraft, realmSampleSources, realmParseCustom };\n' +
@@ -128,7 +158,7 @@ const loader = new Function('__env',
   secProfile + '\n' +
   secConfuse + '\n;__env.xConfuse = { editDistAtMost2, shareRoot, confusePairsOf, confuseCompareHtml, confuseDiffHtml, confuseSentenceHtml, injectConfuseCompare };\n' +
   secMemReport + '\n;__env.xMemReport = { memReportData };\n' +
-  '\n__env.xState = { getSave: function(){ return save; }, setRun: function(r){ run = r; }, getRun: function(){ return run; } };\n}');
+  '\n__env.xState = { getSave: function(){ return save; }, setSaveK: function(s){ save = s; }, setRun: function(r){ run = r; }, getRun: function(){ return run; } };\n}');
 
 try { loader(env); } catch (e) {
   console.error('FATAL: game.js 切片加载失败: ' + e.stack);
@@ -1217,6 +1247,252 @@ T('J8 撤退局 90% 封顶 B', gradeOf(10, 9, 1, 'quit') === 'B');
 T('J9 撤退局 60% 保持 C（封顶不提升）', gradeOf(10, 6, 4, 'quit') === 'C');
 T('J10 0 题不给评级（空局无徽章）', gradeOf(0, 0, 0, 'done') === '');
 T('J11 评语表四档齐全', ['S', 'A', 'B', 'C'].every(function (g) { return typeof env.xGrade.GRADE_CAPS[g] === 'string' && env.xGrade.GRADE_CAPS[g].length > 0; }));
+
+/* ================= K. 多词书架构（r21）：分桶迁移矩阵 + 切书 ================= */
+console.log('---- K. 多词书架构（r21） ----');
+const xSave = env.xSave, xBook = env.xBook, xPool = env.xPool;
+const xStateK = env.xState;
+// K1 迁移矩阵 · 形态 A：旧档（flat srs 含 cet4+cet6 词，无 bookBins）平移拆桶
+{
+  const legacy = {
+    srs: {
+      abandon: { st: 1, due: 2000, ok: 1, wrong: 0, t: 100 },
+      transport: { st: 2, due: 3000, ok: 2, wrong: 0, t: 100 }
+    },
+    mastery: {
+      abandon: { lv: 3, seen: 5, ok: 4, wrong: 1, last: 0, due: 0, wrongStreak: 0 }
+    },
+    wrongBook: { abandon: { n: 2, t: 1 } },
+    confuse: { abandon: { ability: 2 } }
+  };
+  const cleaned = xSave.sanitizeSave(legacy);
+  T('K1 旧档迁移：bookBins 建 cet4+cet6 桶', !!cleaned.bookBins.cet4 && !!cleaned.bookBins.cet6);
+  T('K1 cet4 桶收 cet4 词（abandon）', !!(cleaned.bookBins.cet4.srs.abandon && cleaned.bookBins.cet4.srs.abandon.st === 1));
+  T('K1 cet6 桶收 cet6 词（transport）', !!(cleaned.bookBins.cet6.srs.transport && cleaned.bookBins.cet6.srs.transport.st === 2));
+  T('K1 迁移后 flat 只剩激活书（cet4）的词', Object.keys(cleaned.srs).length === 1 && !!cleaned.srs.abandon,
+    JSON.stringify(Object.keys(cleaned.srs)));
+  T('K1 mastery/wrongBook/confuse 同步平移进 cet4 桶',
+    !!cleaned.bookBins.cet4.mastery.abandon && !!cleaned.bookBins.cet4.wrongBook.abandon && cleaned.bookBins.cet4.confuse.abandon.ability === 2);
+  T('K1 flat 活映射与激活桶同源（同一对象）', cleaned.srs === cleaned.bookBins.cet4.srs);
+}
+// K2 迁移矩阵 · 形态 B：多词书档（带 bookBins）flat 为准回写激活桶 + 别书桶保留
+{
+  const multi = {
+    activeBook: 'cet6',
+    srs: { transport: { st: 3, due: 4000, ok: 3, wrong: 0, t: 100 } },
+    bookBins: {
+      cet4: { srs: { abandon: { st: 1, due: 2000, ok: 1, wrong: 0, t: 1 } }, mastery: {}, wrongBook: {}, confuse: {} },
+      cet6: { srs: { transport: { st: 2, due: 3000, ok: 2, wrong: 0, t: 1 } }, mastery: {}, wrongBook: {}, confuse: {} }
+    }
+  };
+  const cleaned = xSave.sanitizeSave(multi);
+  T('K2 多词书档激活 cet6', cleaned.activeBook === 'cet6');
+  T('K2 flat（当前书活映射）覆盖激活桶', cleaned.bookBins.cet6.srs.transport.st === 3 && cleaned.srs.transport.st === 3);
+  T('K2 非激活桶（cet4）原样保留', cleaned.bookBins.cet4.srs.abandon.st === 1);
+  T('K2 非激活桶不被 flat 污染', Object.keys(cleaned.bookBins.cet4.srs).length === 1);
+}
+// K3 迁移矩阵 · 脏档自愈：坏桶/坏词书 id/预留槽激活回落
+{
+  const dirty = xSave.sanitizeSave({
+    activeBook: 'kaoyan',
+    bookBins: { kaoyan: 'garbage', bogus: { srs: { abandon: { st: 1, due: 1 } } }, cet4: { srs: { abandon: { st: 9, due: -5 } } } }
+  });
+  T('K3 预留槽激活回落 cet4', dirty.activeBook === 'cet4');
+  T('K3 注册表外词书桶（bogus）丢弃', dirty.bookBins.bogus === undefined, JSON.stringify(Object.keys(dirty.bookBins)));
+  T('K3 坏桶（kaoyan 字符串）清洗为空桶', dirty.bookBins.kaoyan && Object.keys(dirty.bookBins.kaoyan.srs).length === 0);
+  T('K3 桶内脏值夹取（st 9→4 / due 负值夹 0）', dirty.bookBins.cet4.srs.abandon.st === 4 && dirty.bookBins.cet4.srs.abandon.due === 0);
+  T('K3 __proto__ 桶不进入 bookBins', !('__proto__' in dirty.bookBins) || dirty.bookBins['__proto__'] === Object.prototype);
+}
+// K4 切书：活映射互换 + 切回恢复（进度互不串扰）
+{
+  const s = xSave.defaultSave();
+  s.srs.abandon = { st: 1, due: 2000, ok: 1, wrong: 0, t: 1 };
+  s.mastery.abandon = { lv: 2, seen: 3, ok: 2, wrong: 1, last: 0, due: 0, wrongStreak: 0 };
+  s.bookBins.cet6 = { srs: { transport: { st: 2, due: 3000, ok: 2, wrong: 0, t: 1 } }, mastery: {}, wrongBook: {}, confuse: {} };
+  xStateK.setSaveK(s);
+  T('K4 setActiveBook(cet6) 成功', xBook.setActiveBook('cet6') === true);
+  T('K4 切书后 flat 换成 cet6 桶内容', !!xStateK.getSave().srs.transport && !xStateK.getSave().srs.abandon);
+  T('K4 cet4 进度存回桶（切书不丢）', !!xStateK.getSave().bookBins.cet4.srs.abandon && xStateK.getSave().bookBins.cet4.srs.abandon.st === 1);
+  T('K4 lastLists 重置到新书词表域', xStateK.getSave().lastLists.indexOf('cet6') >= 0, JSON.stringify(xStateK.getSave().lastLists));
+  T('K4 切回 cet4 恢复原进度', xBook.setActiveBook('cet4') === true && xStateK.getSave().srs.abandon.st === 1 && !xStateK.getSave().srs.transport);
+  T('K4 预留槽不可激活（setActiveBook(kaoyan) false）', xBook.setActiveBook('kaoyan') === false);
+  xStateK.setSaveK(xSave.defaultSave());   // 复位，避免影响后续节
+}
+// K5 词书域：allBookLists/customBookList/listById('custom')
+{
+  T('K5 内置书词表数（cet4=1/cet6=1）', xBook.bookListIds('cet4').join() === 'cet4' && xBook.bookListIds('cet6').join() === 'cet6');
+  T('K5 预留槽词表为空（kaoyan）', xBook.bookListIds('kaoyan').length === 0);
+  T('K5 未导入自定义书不可用', xBook.wordBookReady('custom') === false);
+  xStateK.getSave().customBook = { name: 'K5 测试书', words: [['abandon', 'v. 放弃'], ['zest', 'n. 热情']] };
+  T('K5 导入后 custom 书就绪且词数=2', xBook.wordBookReady('custom') === true && xBook.wordBookWordCount('custom') === 2);
+  T('K5 listById(custom) 返回词书虚拟词表', !!xPool.listById('custom') && xPool.listById('custom').words.length === 2);
+  T('K5 allLists 含自定义词书', xPool.allLists().some(function (l) { return l.id === 'custom'; }));
+  xStateK.getSave().customBook = null;
+  T('K5 清除后回到不可用', xBook.wordBookReady('custom') === false);
+}
+// K6 customBook 清洗：上限 2000 + 结构白名单
+{
+  const bigWords = [];
+  for (let i = 0; i < 2100; i++) bigWords.push(['w' + i, 'n. 词' + i]);
+  const cleaned = xSave.sanitizeSave({ customBook: { name: 'K6 大书', words: bigWords } });
+  T('K6 customBook 清洗上限 2000', cleaned.customBook && cleaned.customBook.words.length === 2000);
+  const bad = xSave.sanitizeSave({ customBook: { name: 'K6 坏书', words: ['notapair', ['onlyword'], [123, 456]] } });
+  T('K6 结构不合格条目清洗为 null', bad.customBook === null);
+}
+
+/* ================= L. 考试倒计时计划（r21）：dateStr 时间旅行 ================= */
+console.log('---- L. 考试倒计时计划（r21） ----');
+const xExam = env.xExam;
+{
+  const s = xSave.defaultSave();
+  xStateK.setSaveK(s);
+  // L1 空态
+  T('L1 无日期：examDaysLeft=-1 / examPlanActive=false', xExam.examDaysLeft() === -1 && xExam.examPlanActive() === false);
+  T('L1 无日期：planNewTarget 回退设置目标 10', xExam.planNewTarget() === 10);
+  // L2 设日期 +30 天
+  const d0 = new Date(); d0.setHours(12, 0, 0, 0);
+  const fmt = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  s.examPlan = { date: fmt(new Date(d0.getTime() + 30 * 864e5)), book: 'cet4' };
+  T('L2 剩余天数=30', xExam.examDaysLeft() === 30, xExam.examDaysLeft());
+  T('L2 计划激活（目标书=当前书）', xExam.examPlanActive() === true);
+  const plan = xExam.examDailyNew();
+  T('L2 剩余词数 = cet4 全书 821（未学）', plan.remain === 821 && plan.totalWords === 821, JSON.stringify({ remain: plan.remain, total: plan.totalWords }));
+  T('L2 每日新学 = ceil(821/30)=28（≤上限 50）', plan.newN === 28, plan.newN);
+  T('L2 今日总量 = 新学 + 到期（0 到期）= 28', plan.total === 28 && plan.dueN === 0);
+  T('L2 planNewTarget 走考试排程（28）', xExam.planNewTarget() === 28);
+  // L3 时间旅行：跨天重算（30 天 → 15 天，量翻倍）
+  env.window.__wqDateOverride = fmt(new Date(d0.getTime() + 15 * 864e5));
+  T('L3 时间旅行跨天：剩余天数=15', xExam.examDaysLeft() === 15);
+  T('L3 跨天排程自动重算 ceil(821/15)=55 → 夹上限 50', xExam.examDailyNew().newN === 50, xExam.examDailyNew().newN);
+  // L4 SRS 到期动态调整总量：到期 30 词 → 新词让位（60-30=30）
+  for (let i = 0; i < 30; i++) {
+    const w = wordsBox.ALL_WORDS[i].w;
+    s.srs[w] = { st: 1, due: Date.now() - 864e5, ok: 1, wrong: 0, t: Date.now() };
+  }
+  const plan4 = xExam.examDailyNew();
+  T('L4 到期 30 词并入当日总量（复习优先）', plan4.dueN === 30 && plan4.total === plan4.newN + 30, JSON.stringify({ dueN: plan4.dueN, newN: plan4.newN, total: plan4.total }));
+  T('L4 总量超 60 上限时新词让位（newN=30）', plan4.total <= 60 && plan4.newN === 30, JSON.stringify({ newN: plan4.newN, total: plan4.total }));
+  // L5 考试日清零
+  env.window.__wqDateOverride = s.examPlan.date;
+  const plan5 = xExam.examDailyNew();
+  T('L5 考试日（D-0）：排程清零 newN=0', xExam.examDaysLeft() === 0 && plan5.newN === 0, JSON.stringify(plan5));
+  // L6 考试已过 → 计划失效回退
+  env.window.__wqDateOverride = fmt(new Date(d0.getTime() + 40 * 864e5));
+  T('L6 过期日：examDaysLeft<0 / 计划失效', xExam.examDaysLeft() < 0 && xExam.examPlanActive() === false);
+  T('L6 过期日：planNewTarget 回退设置目标', xExam.planNewTarget() === 10);
+  // L7 目标书 ≠ 当前书 → 不生效
+  env.window.__wqDateOverride = null;
+  s.examPlan = { date: fmt(new Date(d0.getTime() + 10 * 864e5)), book: 'cet6' };
+  T('L7 目标书≠当前书 → 计划不生效（回退目标 10）', xExam.examPlanActive() === false && xExam.planNewTarget() === 10);
+  // L8 日期解析健壮性
+  T('L8 坏日期格式 examDateOk 拒绝', !xExam.examDateOk('2026/01/01') && !xExam.examDateOk('') && xExam.examDateOk('2026-01-01'));
+  T('L8 examDateParse 本地零点（不走 UTC）', (function () { const d = xExam.examDateParse('2026-06-01'); return d.getFullYear() === 2026 && d.getMonth() === 5 && d.getDate() === 1 && d.getHours() === 0; })());
+  env.window.__wqDateOverride = null;
+  xStateK.setSaveK(xSave.defaultSave());
+}
+
+/* ================= M. 真题词频 T1-T5（r21）：分布与加权抽样 ================= */
+console.log('---- M. 真题词频 T1-T5（r21） ----');
+const xFreq = env.xFreq;
+{
+  // M1 分布：全量 2909 词都有 1..5 档，T1 = 高频核心 500（与 buildCorePack 同源）
+  const dist = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let bad = 0;
+  wordsBox.ALL_WORDS.forEach(it => {
+    const f = xFreq.freqOf(it.w);
+    if (f >= 1 && f <= 5) dist[f]++; else bad++;
+  });
+  T('M1 全量 2909 词 freq ∈ [1,5]（无缺档）', bad === 0 && dist[1] + dist[2] + dist[3] + dist[4] + dist[5] === 2909, JSON.stringify(dist));
+  T('M1 T1 = 高频核心 500 词（分布锚定）', dist[1] === 500, JSON.stringify(dist));
+  T('M1 五档金字塔（T1/T2 ≥400，T4/T5 ≥100）', dist[2] >= 400 && dist[4] >= 100 && dist[5] >= 100, JSON.stringify(dist));
+  // M2 T1 词集与高频核心包同源（buildCorePack 复刻：seededShuffle(seed, hashStr('wq-core-pack')) 取 500）
+  const coreSeedMatch = /var CORE_PACK_SEED = \[([^\]]+)\]/.exec(gameSrc);
+  const coreSeed = JSON.parse('[' + coreSeedMatch[1] + ']');
+  const hStr = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; };
+  const mb32 = a => function () { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const shuf = (arr, rng) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; } return a; };
+  const dictSet = new Set(wordsBox.ALL_WORDS.map(i => i.w));
+  const corePack = new Set(shuf(coreSeed.filter(w => dictSet.has(w)), mb32(hStr('wq-core-pack'))).slice(0, 500));
+  const t1Words = wordsBox.ALL_WORDS.filter(it => wordsBox.FREQ_OF[it.w] === 1).map(it => it.w);
+  T('M2 T1 词集 = 「⚡ 高频核心 500」包词集（逐词一致）',
+    t1Words.length === 500 && t1Words.every(w => corePack.has(w)),
+    t1Words.filter(w => !corePack.has(w)).slice(0, 3).join(','));
+  // M3 加权纯函数：阶段 0 → T1 最高 T5 最低；阶段 1 → T1 衰减 T4/T5 放开
+  const s0 = {};
+  ['abandon', 'absorb', 'access', 'account', 'accurate', 'achieve', 'acquire', 'across', 'act', 'action'].forEach(w => { s0[w] = { lv: 0, seen: 0, ok: 0, wrong: 0, last: 0, due: 0, wrongStreak: 0 }; });
+  xStateK.setSaveK(xSave.defaultSave());
+  const t1w0 = xFreq.freqWeight('absorb');   // absorb ∈ T1
+  const t5w0 = xFreq.freqWeight((wordsBox.ALL_WORDS.find(it => wordsBox.FREQ_OF[it.w] === 5) || {}).w);
+  T('M3 阶段 0：T1 权重 > T5 权重', t1w0 > t5w0, JSON.stringify({ t1: t1w0, t5: t5w0 }));
+  T('M3 FREQ_BASE 五档单调递减', xFreq.FREQ_BASE.every((b, i) => i === 0 || b < xFreq.FREQ_BASE[i - 1]));
+  // 阶段 1：把 T1 全部喂到 lv3
+  const s1 = xSave.defaultSave();
+  wordsBox.ALL_WORDS.forEach(it => { if (wordsBox.FREQ_OF[it.w] === 1) s1.mastery[it.w] = { lv: 3, seen: 4, ok: 4, wrong: 0, last: 0, due: 0, wrongStreak: 0 }; });
+  xStateK.setSaveK(s1);
+  const t1w1 = xFreq.freqWeight('absorb');
+  const t5w1 = xFreq.freqWeight((wordsBox.ALL_WORDS.find(it => wordsBox.FREQ_OF[it.w] === 5) || {}).w);
+  T('M3 T1 掌握率 1 → freqStage()=1', Math.abs(xFreq.freqStage() - 1) < 1e-9, xFreq.freqStage());
+  T('M3 阶段 1：T1 权重衰减（<阶段 0 的 T1）', t1w1 < t1w0, JSON.stringify({ t1w0: t1w0, t1w1: t1w1 }));
+  T('M3 阶段 1：T5 放开（>阶段 0 的 T5）', t5w1 > t5w0, JSON.stringify({ t5w0: t5w0, t5w1: t5w1 }));
+  T('M3 无数据词回退中档（freqOf=3）', xFreq.freqOf('not_in_dict_word') === 3);
+  xStateK.setSaveK(xSave.defaultSave());
+}
+
+/* ================= N. 搭配挑战数据（r21）：词典锚定 + 格式校验 ================= */
+console.log('---- N. 搭配挑战数据（r21） ----');
+{
+  const items = collBox.COLLOCATIONS;
+  T('N1 条目数 ≥150', items.length >= 150, items.length);
+  const dictSetN = new Set(wordsBox.ALL_WORDS.map(i => i.w));
+  let badHead = 0, badShape = 0, badOpt = 0, dupA = 0;
+  const seenN = {};
+  items.forEach(it => {
+    if (!Array.isArray(it) || it.length !== 6 || (it[1] !== 'p' && it[1] !== 'n') ||
+      typeof it[2] !== 'string' || it[2].indexOf('____') < 0 || typeof it[5] !== 'string' || !it[5]) { badShape++; return; }
+    if (!dictSetN.has(it[0])) badHead++;
+    const ds = String(it[4]).split('|');
+    if (ds.length !== 3 || new Set(ds).size !== 3 || ds.some(x => !x || x === it[3])) badOpt++;
+    const filled = it[2].replace('____', it[3]);
+    const re = new RegExp('\\b' + it[3].replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
+    if ((filled.match(re) || []).length !== 1) dupA++;
+    const key = it[0] + '|' + it[2].slice(0, 30);
+    if (seenN[key]) badShape++;
+    seenN[key] = 1;
+  });
+  T('N2 全部头词在内置词典（SRS/错题本锚定）', badHead === 0, badHead);
+  T('N3 全部条目格式合法（6 元素/k∈{p,n}/挖空/翻译）', badShape === 0, badShape);
+  T('N4 干扰项 3 个且互斥于答案', badOpt === 0, badOpt);
+  T('N5 答案填入后句面仅出现一次（无歧义）', dupA === 0, dupA);
+  const pN = items.filter(it => it[1] === 'p').length;
+  const nN = items.filter(it => it[1] === 'n').length;
+  T('N6 介词/名词搭配双类型覆盖（≥40/≥30）', pN >= 40 && nN >= 30, JSON.stringify({ p: pN, n: nN }));
+  // N7 游戏侧 collPool 过滤后仍 ≥150 且四选项构建正确
+  const pool = env.xColl.collPool();
+  T('N7 collPool 过滤后 ≥150', pool.length >= 150, pool.length);
+  const q = env.xColl.collBuildQ(pool[0]);
+  T('N7 collBuildQ 四选项含正确答案且索引一致',
+    q.opts.length === 4 && q.opts[q.answer] === pool[0][3],
+    JSON.stringify(q.opts));
+}
+
+/* ================= O. 自定义词书导入解析（r21） ================= */
+console.log('---- O. 自定义词书导入解析（r21） ----');
+const parseCustomBookText = env.xCustomBook.parseCustomBookText;
+{
+  const r1 = parseCustomBookText('abandon,v. 放弃\nachieve\tv. 实现\ndespite，prep. 尽管\nNUCLEAR:adj. 核的');
+  T('O1 四种分隔符（逗号/制表/全角/冒号）解析 4 词', r1.words.length === 4 &&
+    r1.words[0][0] === 'abandon' && r1.words[1][0] === 'achieve' && r1.words[2][0] === 'despite' && r1.words[3][0] === 'nuclear',
+    JSON.stringify(r1.words));
+  T('O1 释义保真（含逗号不截断）', r1.words[0][1] === 'v. 放弃');
+  const r2 = parseCustomBookText('abandon,v. 放弃\nabandon,n. 弃权\nAbandon,v. 大写重复\n\n   \nnot a valid line');
+  T('O2 去重（大小写不敏感，保留首条）', r2.words.length === 1 && r2.dupN === 2 && r2.words[0][1] === 'v. 放弃', JSON.stringify(r2));
+  T('O2 坏行收集', r2.badLines.length === 1 && r2.badLines[0] === 'not a valid line', JSON.stringify(r2.badLines));
+  let big = '';
+  for (let i = 0; i < 2100; i++) big += 'w' + i + ',v. 词' + i + '\n';
+  const r3 = parseCustomBookText(big);
+  T('O3 上限 2000 词截断（capCut=100）', r3.words.length === 2000 && r3.capCut === 100, JSON.stringify({ n: r3.words.length, cut: r3.capCut }));
+  T('O4 空文本/纯坏行安全', parseCustomBookText('').words.length === 0);
+}
 
 /* ================= 汇总 ================= */
 console.log('========================================');
